@@ -38,11 +38,16 @@ var (
 	highlight = regexp.MustCompile(`^([\s│|]*)[❯›]`)
 	tabRow    = regexp.MustCompile(`^\s*←?\s*[☐☒].*✔\s*Submit`)
 	indent    = regexp.MustCompile(`^[\s│|❯›]*`)
+	clock     = regexp.MustCompile(`^\d{1,2}:\d\d(:\d\d)?$`)
 )
+
+// Screen is a pane's text as one read found it: what scrolled off, and what
+// is on the visible screen.
+type Screen struct{ History, Visible string }
 
 // Fingerprint identifies the question on screen with its options, "" when
 // there is none. It is the same wherever the highlight is.
-func Fingerprint(screen string) string { return readDialog(screen).fingerprint() }
+func Fingerprint(s Screen) string { return readDialog(s).fingerprint() }
 
 // dialog is the question on screen: its lines from below its top rule to the
 // end of its last option, and which of them its options start on (none: no
@@ -58,11 +63,41 @@ type row struct {
 	selected             bool // it has the highlight, or looks so
 }
 
+// hints are the parts of the line Claude Code draws under a dialog, in lower
+// case.
+var hints = map[string]bool{
+	"esc to cancel": true, "tab to amend": true, "ctrl+e to explain": true, "enter to select": true, "enter to confirm": true,
+	"↑/↓ to navigate": true, "tab/arrow keys to navigate": true, "n to add notes": true, "tab to switch questions": true,
+}
+
+// footer: lines are blank, or a dialog's hints and nothing else. A narrow
+// screen breaks them over lines.
+func footer(lines []string) bool {
+	text := strings.ToLower(strings.Join(strings.Fields(strings.Join(lines, " ")), " "))
+	if text == "" {
+		return true
+	}
+	parts := strings.Split(text, " · ")
+	for _, p := range parts {
+		if !hints[p] && !clock.MatchString(p) {
+			return false
+		}
+	}
+	return slices.Contains(parts, "esc to cancel")
+}
+
 // readDialog finds the dialog with the options claude.ParseOptions finds, if
 // they can't be anything else: text inside an option or a command can look
-// like options too, and a key must never show another row's text.
-func readDialog(screen string) dialog {
-	all := strings.Split(screen, "\n")
+// like options too, and a key must never show another row's text. The dialog
+// has to be live: its options on the visible screen, and only its footer
+// below them.
+func readDialog(s Screen) dialog {
+	var all []string
+	if s.History != "" {
+		all = strings.Split(s.History, "\n")
+	}
+	visible := len(all)
+	all = append(all, strings.Split(s.Visible, "\n")...)
 	var rows []row
 	first := -1
 	for i, l := range all {
@@ -84,6 +119,9 @@ func readDialog(screen string) dialog {
 	if len(options) < 2 || len(options) > 9 {
 		return dialog{}
 	}
+	if options[0].line < visible {
+		return dialog{}
+	}
 	column := options[0].column
 	for i, o := range options {
 		if o.number != i+1 || o.column != column {
@@ -98,9 +136,7 @@ func readDialog(screen string) dialog {
 			break
 		}
 	}
-	// Below a dialog's options there is no other rule: these are a list in
-	// the output above the dialog, or above the box you type in.
-	if slices.ContainsFunc(all[end:], topRule.MatchString) {
+	if !footer(all[end:]) {
 		return dialog{}
 	}
 	top := options[0].line
@@ -225,7 +261,7 @@ type Report struct {
 	Subagents  []model.Subagent // its subagents at work, from the transcript
 	Turn       bool             // the main thread is in a turn (from the transcript)
 	Tool       string           // the tool call it is in (from the transcript)
-	Screen     string           // the pane's text ("" if not read)
+	Screen     *Screen          // the pane's text (nil: not read)
 	Began      time.Time        // when the deck started to read all this
 	Now        time.Time
 }
@@ -237,7 +273,7 @@ var _ sessions.Report = Report{}
 func (r Report) Apply(e *sessions.Entry) bool {
 	if r.Session.Tool != "claude" {
 		r.Session.ClaudeID = ""
-		r.Transcript, r.Tail, r.Subagents, r.Turn, r.Tool, r.Screen = "", nil, nil, false, "", ""
+		r.Transcript, r.Tail, r.Subagents, r.Turn, r.Tool, r.Screen = "", nil, nil, false, "", nil
 	}
 	s := r.Session
 	changed := false
@@ -344,12 +380,15 @@ func (r Report) waiting(e *sessions.Entry) bool {
 	if r.Began.Before(e.AoeStopped) {
 		return false // Escape may have closed the question since
 	}
-	d := readDialog(r.Screen)
+	var d dialog
+	if r.Screen != nil {
+		d = readDialog(*r.Screen)
+	}
 	asked := d.fingerprint()
 	if !e.AoeHeld.IsZero() && r.Now.Sub(e.AoeHeld) <= answerSettles {
 		switch {
 		case asked == "":
-			if r.Screen != "" {
+			if r.Screen != nil {
 				e.AoeAsked = "" // off the screen: if it comes back, it is asked again
 			}
 			return false // aoe's status is behind the screen
@@ -358,7 +397,7 @@ func (r Report) waiting(e *sessions.Entry) bool {
 		}
 	}
 	e.AoeHeld = time.Time{}
-	if e.A.Status == model.Waiting && e.A.Waiting != nil && (r.Screen == "" || asked == e.AoeAsked) {
+	if e.A.Status == model.Waiting && e.A.Waiting != nil && (r.Screen == nil || asked == e.AoeAsked) {
 		return false // the same question, or a failed read, which says nothing of it
 	}
 	p := d.prompt(e, r.Tool)

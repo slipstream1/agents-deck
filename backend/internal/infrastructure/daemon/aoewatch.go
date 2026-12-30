@@ -32,9 +32,9 @@ const (
 // aoe's API, numbers from their transcripts, and answer / interrupt through
 // tmux.
 type aoeWatch struct {
-	client aoeAPI       // nil: aoe.Client; a fake in tests
-	term   terminal.App // nil: aoe.Adapter; a fake in tests
-	misses int          // reads that failed in a row (WatchAoe's goroutine only)
+	client aoeAPI      // nil: aoe.Client; a fake in tests
+	term   aoeTerminal // nil: aoe.Adapter; a fake in tests
+	misses int         // reads that failed in a row (WatchAoe's goroutine only)
 
 	mu     sync.Mutex
 	last   map[string]aoe.Session // agent id -> its session as aoe last listed it (nil: aoe is gone)
@@ -44,6 +44,13 @@ type aoeWatch struct {
 // aoeAPI is what the deck asks of aoe.
 type aoeAPI interface {
 	Live(ctx context.Context) (aoe.List, error)
+}
+
+// aoeTerminal is the terminal of aoe's sessions, which also says what of a
+// pane's text is on the visible screen.
+type aoeTerminal interface {
+	terminal.App
+	Read(h terminal.Handle, back int) (aoe.Screen, error)
 }
 
 func aoeAgentID(key string) string {
@@ -113,7 +120,7 @@ func (d *Daemon) aoeClient() aoeAPI {
 	return aoe.Client{}
 }
 
-func (d *Daemon) aoeTerm() terminal.App {
+func (d *Daemon) aoeTerm() aoeTerminal {
 	if d.aoe.term != nil {
 		return d.aoe.term
 	}
@@ -215,7 +222,9 @@ func (d *Daemon) readAoe(s aoe.Session, cur sessions.Entry) aoe.Report {
 			r.Subagents = claude.Subagents(r.Transcript, time.Time{}, time.Now())
 		}
 		if s.Status == "Waiting" {
-			r.Screen, _ = d.aoeTerm().Capture(sessions.AoeSession{AoeTmux: s.Tmux}.Handle(), aoeBack)
+			if screen, err := d.aoeTerm().Read(sessions.AoeSession{AoeTmux: s.Tmux}.Handle(), aoeBack); err == nil {
+				r.Screen = &screen
+			}
 		}
 	}
 	r.Now = time.Now()
@@ -226,8 +235,8 @@ func (d *Daemon) readAoe(s aoe.Session, cur sessions.Entry) aoe.Report {
 
 // aoeStillAsks is nil while the agent's screen shows the question with the
 // fingerprint asked.
-func aoeStillAsks(t terminal.Terminal, h terminal.Handle, asked string) error {
-	screen, err := t.Capture(h, aoeBack)
+func (d *Daemon) aoeStillAsks(h terminal.Handle, asked string) error {
+	screen, err := d.aoeTerm().Read(h, aoeBack)
 	if err != nil {
 		return err
 	}

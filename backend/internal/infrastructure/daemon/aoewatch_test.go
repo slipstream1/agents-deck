@@ -55,6 +55,11 @@ func (f *fakeAoe) Live(ctx context.Context) (aoe.List, error) {
 }
 
 func (f *fakeAoe) Capture(h terminal.Handle, back int) (string, error) {
+	s, err := f.Read(h, back)
+	return s.Visible, err
+}
+
+func (f *fakeAoe) Read(h terminal.Handle, back int) (aoe.Screen, error) {
 	if f.onCapture != nil {
 		f.onCapture()
 	}
@@ -62,9 +67,9 @@ func (f *fakeAoe) Capture(h terminal.Handle, back int) (string, error) {
 	defer f.mu.Unlock()
 	f.captured, f.backs = append(f.captured, h.ID), append(f.backs, back)
 	if f.captureErr != nil {
-		return "", f.captureErr
+		return aoe.Screen{}, f.captureErr
 	}
-	return f.screen, nil
+	return aoe.Screen{Visible: f.screen}, nil
 }
 
 func (f *fakeAoe) Send(h terminal.Handle, text string, keys ...terminal.Key) error {

@@ -1,8 +1,11 @@
 package aoe
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/terminal"
 )
@@ -110,6 +113,36 @@ func (t Adapter) Capture(h terminal.Handle, back int) (string, error) {
 		return "", describe(err)
 	}
 	return out, nil
+}
+
+// Read is the pane's screen with back lines of history. One tmux command
+// reads both parts, so nothing can scroll from one to the other between.
+func (t Adapter) Read(h terminal.Handle, back int) (Screen, error) {
+	id, _, err := t.pane(h)
+	if err != nil {
+		return Screen{}, err
+	}
+	nonce := make([]byte, 16)
+	_, _ = rand.Read(nonce)
+	mark := hex.EncodeToString(nonce) // no text in the pane can be it
+	capture := []string{";", "capture-pane", "-p", "-J", "-t", id}
+	args := []string{"display-message", "-p", "-t", id, "#{history_size}"}
+	args = append(append(args, capture...), "-S", "-"+strconv.Itoa(max(back, 1)), "-E", "-1")
+	args = append(args, ";", "display-message", "-p", "-t", id, mark)
+	out, err := run(t.Server, append(append(args, capture...), "-S", "0")...)
+	if err != nil {
+		return Screen{}, describe(err)
+	}
+	size, rest, _ := strings.Cut(out, "\n")
+	history, visible, ok := strings.Cut(rest, mark)
+	if _, err := strconv.Atoi(size); err != nil || !ok {
+		return Screen{}, errors.New("tmux gave no screen")
+	}
+	s := Screen{History: strings.TrimSuffix(history, "\n"), Visible: strings.TrimPrefix(visible, "\n")}
+	if size == "0" {
+		s.History = "" // tmux gave the first line of the screen
+	}
+	return s, nil
 }
 
 // Kill refuses: aoe runs the agent.

@@ -127,9 +127,19 @@ func entry(status model.Status) *sessions.Entry {
 	return e
 }
 
+// seen is a screen with this text, all of it visible ("": it wasn't read).
+func seen(text string) *Screen {
+	if text == "" {
+		return nil
+	}
+	return &Screen{Visible: text}
+}
+
+func fingerprint(text string) string { return Fingerprint(Screen{Visible: text}) }
+
 // poll applies what one read of the session gave, as the store does.
 func poll(e *sessions.Entry, status, screen string, at time.Time) bool {
-	changed := Report{Session: session(status), Transcript: "/work/s1.jsonl", Screen: screen, Now: at}.Apply(e)
+	changed := Report{Session: session(status), Transcript: "/work/s1.jsonl", Screen: seen(screen), Now: at}.Apply(e)
 	redact.Prompt(e.A.Waiting)
 	return changed
 }
@@ -161,7 +171,7 @@ func TestFingerprintIgnoresWhatMoves(t *testing.T) {
 		"trailing spaces": {permission, strings.ReplaceAll(permission, "\n", "   \n") + "  \n\n"},
 		"older output":    {permission, "one more line\n" + permission},
 	} {
-		if a, b := Fingerprint(c[0]), Fingerprint(c[1]); a == "" || a != b {
+		if a, b := fingerprint(c[0]), fingerprint(c[1]); a == "" || a != b {
 			t.Errorf("%s: %q, then %q", name, a, b)
 		}
 	}
@@ -193,7 +203,7 @@ func TestFingerprintTellsDialogsApart(t *testing.T) {
 		"a tick":                          {toppings, strings.Replace(toppings, "[ ] Ham", "[✔] Ham", 1)},
 		"the form's tab":                  {toppings, size},
 	} {
-		if a, b := Fingerprint(c[0]), Fingerprint(c[1]); a == "" || b == "" || a == b {
+		if a, b := fingerprint(c[0]), fingerprint(c[1]); a == "" || b == "" || a == b {
 			t.Errorf("%s: %q and %q", name, a, b)
 		}
 	}
@@ -201,7 +211,7 @@ func TestFingerprintTellsDialogsApart(t *testing.T) {
 
 func TestFingerprintWithoutAQuestion(t *testing.T) {
 	for _, s := range []string{"", noDialog, rule + "\n Trust this folder?\n ❯ No, exit\n   Yes", "1. only one", listInReply, listAbove, topless} {
-		if f := Fingerprint(s); f != "" {
+		if f := fingerprint(s); f != "" {
 			t.Errorf("%q: %q", s, f)
 		}
 	}
@@ -229,7 +239,7 @@ func TestStatus(t *testing.T) {
 		{"Hibernating", false, model.Error, model.Error},
 	} {
 		e := entry(c.from)
-		r := Report{Session: session(c.aoe), Transcript: e.Transcript, Turn: c.turn, Screen: permission, Now: t0}
+		r := Report{Session: session(c.aoe), Transcript: e.Transcript, Turn: c.turn, Screen: seen(permission), Now: t0}
 		changed := r.Apply(e)
 		if e.A.Status != c.want || changed != (c.from != c.want) {
 			t.Errorf("%s (turn %v) on %s: %s, changed %v; want %s", c.aoe, c.turn, c.from, e.A.Status, changed, c.want)
@@ -362,7 +372,7 @@ func TestQuestionKeepsItsIDWhileOnScreen(t *testing.T) {
 			t.Fatalf("%s: %s", name, e.A.Status)
 		}
 		p := e.A.Waiting
-		if p.Title != c.title || labels(p) != c.options || !strings.HasSuffix(p.Context, "in aoe") || e.AoeAsked != Fingerprint(c.screen) {
+		if p.Title != c.title || labels(p) != c.options || !strings.HasSuffix(p.Context, "in aoe") || e.AoeAsked != fingerprint(c.screen) {
 			t.Fatalf("%s: %q, %s, %q", name, p.Title, labels(p), p.Context)
 		}
 		for i := range 4 {
@@ -424,7 +434,7 @@ func TestTooLongToShow(t *testing.T) {
 		"form":    strings.Replace(size, "Which size?\n", "Which size?\n"+long+"\n", 1),
 	} {
 		e := entry(model.Running)
-		r := Report{Session: session("Waiting"), Transcript: e.Transcript, Turn: true, Tool: "Bash", Screen: screen, Now: t0}
+		r := Report{Session: session("Waiting"), Transcript: e.Transcript, Turn: true, Tool: "Bash", Screen: seen(screen), Now: t0}
 		r.Apply(e)
 		p := e.A.Waiting
 		if p.Kind != "input" || len(p.Options) != 0 || !strings.Contains(p.Title, "too long to show") || p.Context != "answer it in aoe" || claude.ActiveForm(e) != nil {
@@ -440,7 +450,7 @@ func TestFailedReadKeepsTheQuestion(t *testing.T) {
 	e := entry(model.Running)
 	poll(e, "Waiting", permission, t0)
 	id := e.A.Waiting.ID
-	if poll(e, "Waiting", "", t0) || e.A.Waiting.ID != id || len(e.A.Waiting.Options) != 3 || e.AoeAsked != Fingerprint(permission) {
+	if poll(e, "Waiting", "", t0) || e.A.Waiting.ID != id || len(e.A.Waiting.Options) != 3 || e.AoeAsked != fingerprint(permission) {
 		t.Fatalf("%+v", e.A.Waiting)
 	}
 	if poll(e, "Waiting", permission, t0) || e.A.Waiting.ID != id {
@@ -545,7 +555,7 @@ func TestAnsweredThenNothingToRead(t *testing.T) {
 func TestUnreadableScreen(t *testing.T) {
 	for _, screen := range []string{"", noDialog, topless} {
 		e := entry(model.Running)
-		r := Report{Session: session("Waiting"), Transcript: e.Transcript, Turn: true, Tool: "Bash", Screen: screen, Now: t0}
+		r := Report{Session: session("Waiting"), Transcript: e.Transcript, Turn: true, Tool: "Bash", Screen: seen(screen), Now: t0}
 		if !r.Apply(e) || e.A.Waiting == nil || e.A.Waiting.Kind != "input" || len(e.A.Waiting.Options) != 0 || e.AoeAsked != "" {
 			t.Fatalf("%q: %+v", screen, e.A.Waiting)
 		}
@@ -553,7 +563,7 @@ func TestUnreadableScreen(t *testing.T) {
 		if r.Apply(e) || e.A.Waiting.ID != id {
 			t.Fatalf("%q: a second read made a new one", screen)
 		}
-		r.Screen = permission
+		r.Screen = seen(permission)
 		if !r.Apply(e) || len(e.A.Waiting.Options) != 3 {
 			t.Fatalf("readable now: %+v", e.A.Waiting)
 		}
@@ -564,7 +574,7 @@ func TestOtherToolsGetStatusOnly(t *testing.T) {
 	e := entry(model.Idle)
 	e.A.Tool, e.SessionID, e.Transcript = "codex", "", ""
 	r := Report{Session: session("Waiting"), Transcript: "/work/s1.jsonl", Tail: tail{"/work/s1.jsonl", "New"},
-		Subagents: []model.Subagent{{ID: "x1"}}, Turn: true, Tool: "Bash", Screen: permission, Now: t0}
+		Subagents: []model.Subagent{{ID: "x1"}}, Turn: true, Tool: "Bash", Screen: seen(permission), Now: t0}
 	r.Session.Tool = "codex"
 	if !r.Apply(e) || e.A.Status != model.Waiting || e.A.Waiting.Kind != "input" || len(e.A.Waiting.Options) != 0 {
 		t.Fatalf("%s %+v", e.A.Status, e.A.Waiting)
@@ -594,7 +604,7 @@ func TestStoppedUntilALaterRead(t *testing.T) {
 			e.AoeStopped = t0
 			s := session(c.status)
 			s.Tool = tool
-			Report{Session: s, Screen: question, Began: after(c.began), Now: after(10 * time.Second)}.Apply(e)
+			Report{Session: s, Screen: seen(question), Began: after(c.began), Now: after(10 * time.Second)}.Apply(e)
 			if still := !e.AoeStopped.IsZero(); still != c.still {
 				t.Errorf("%s, %s, begun %s after: still stopped %v", tool, c.status, c.began, still)
 			}
@@ -618,7 +628,7 @@ func TestStoppedWithATranscript(t *testing.T) {
 		s := session(c.status)
 		s.Tool = c.tool
 		Report{Session: s, Transcript: e.Transcript, Turn: c.turn, Subagents: []model.Subagent{{ID: "x1", Title: "look"}},
-			Screen: question, Began: after(5 * time.Second), Now: after(10 * time.Second)}.Apply(e)
+			Screen: seen(question), Began: after(5 * time.Second), Now: after(10 * time.Second)}.Apply(e)
 		if still := !e.AoeStopped.IsZero(); still != c.still {
 			t.Errorf("%s, %s, turn %v: still stopped %v", c.tool, c.status, c.turn, still)
 		}
@@ -634,7 +644,7 @@ func TestQuestionReadBeforeEscape(t *testing.T) {
 		e.AoeStopped, e.AoeHeld = t0, t0
 		s := session("Waiting")
 		s.Tool = tool
-		r := Report{Session: s, Screen: question, Began: after(-time.Second), Now: after(7 * time.Second)}
+		r := Report{Session: s, Screen: seen(question), Began: after(-time.Second), Now: after(7 * time.Second)}
 		if r.Apply(e); e.A.Status != model.Idle || e.A.Waiting != nil {
 			t.Errorf("%s: %s %+v", tool, e.A.Status, e.A.Waiting)
 		}
@@ -680,7 +690,7 @@ func TestNumbersInsideAnOption(t *testing.T) {
 		"a list below the options":        {yes, "   2. No", "", "      1. No, stop", "      2. No, wait"},
 	} {
 		screen := permit(options...)
-		if f := Fingerprint(screen); f != "" {
+		if f := fingerprint(screen); f != "" {
 			t.Errorf("%s: a fingerprint", name)
 		}
 		e := entry(model.Running)
@@ -698,7 +708,7 @@ func TestNumbersInsideAFormsOption(t *testing.T) {
 		"on Submit":  strings.NewReplacer("❯ 1.", "  1.", "     Submit", "   ❯ Submit", "         Ham\n", "         1. Olives\n         2. Nuts\n").Replace(toppings),
 		"a question": strings.Replace(question, "     A natural, calming color\n", "     1. Red\n     2. Blue\n", 1),
 	} {
-		if Fingerprint(screen) != "" {
+		if fingerprint(screen) != "" {
 			t.Errorf("%s: a fingerprint", name)
 		}
 	}
@@ -724,11 +734,11 @@ func TestMoreThanNineOptions(t *testing.T) {
 		return permit(options...)
 	}
 	for _, format := range []string{"%s", "%-3s", "%3s"} {
-		if Fingerprint(list(9, format)) == "" {
+		if fingerprint(list(9, format)) == "" {
 			t.Errorf("%q: nine options have no fingerprint", format)
 		}
 		for _, n := range []int{10, 12} {
-			if Fingerprint(list(n, format)) != "" {
+			if fingerprint(list(n, format)) != "" {
 				t.Errorf("%q: %d options have a fingerprint", format, n)
 			}
 		}
@@ -750,7 +760,7 @@ func TestListAboveTheOptions(t *testing.T) {
 		"another option selected":        {strings.NewReplacer("❯ 1.", "  1.", "  2. Large", "❯ 2. Large").Replace(listed), false},
 		"with a selected row of its own": {approve("❯ 1. No", "2. Yes"), false},
 	} {
-		if found := Fingerprint(c.screen) != ""; found != c.found {
+		if found := fingerprint(c.screen) != ""; found != c.found {
 			t.Errorf("%s: a dialog %v", name, found)
 		}
 	}
@@ -782,7 +792,7 @@ func TestHiddenCharactersAreMarked(t *testing.T) {
 func TestFingerprintTellsHiddenCharactersApart(t *testing.T) {
 	seen := map[string]string{}
 	for _, command := range []string{"make", "ma\u200bke", "ma\u202eke", "mak\u200be", "ma<U+200B>ke"} {
-		f := Fingerprint(approve(command))
+		f := fingerprint(approve(command))
 		if other, ok := seen[f]; ok || f == "" {
 			t.Errorf("%q is %q", command, other)
 		}
@@ -808,6 +818,60 @@ func TestVisible(t *testing.T) {
 	} {
 		if got := visible(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The options have to be on the visible screen, the text above them not.
+func TestOnlyAVisibleDialogCounts(t *testing.T) {
+	lines := strings.Split(permission, "\n")
+	first := 0
+	for i, l := range lines {
+		if strings.Contains(l, "1. Yes") {
+			first = i
+		}
+	}
+	whole := fingerprint(permission)
+	for at := range len(lines) + 1 {
+		s := Screen{History: strings.Join(lines[:at], "\n"), Visible: strings.Join(lines[at:], "\n")}
+		want := ""
+		if at <= first {
+			want = whole
+		}
+		if f := Fingerprint(s); f != want {
+			t.Errorf("%d lines in the history: %q, want %q", at, f, want)
+		}
+	}
+}
+
+func TestBelowADialog(t *testing.T) {
+	bare, _, _ := strings.Cut(permission, " Esc to cancel")
+	for below, live := range map[string]bool{
+		"":                                    true,
+		"\n\n\n":                              true,
+		" Esc to cancel":                      true,
+		"\n Esc to cancel · Tab to amend\n\n": true,
+		" Esc to cancel · Tab to amend · ctrl+e to explain":                                            true,
+		" Esc to cancel · Tab to amend · 10:41:07":                                                     true,
+		"Enter to select · ↑/↓ to navigate · Esc to cancel":                                            true,
+		"Enter to select · Tab/Arrow keys to navigate · Esc to cancel":                                 true,
+		"Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel": true,
+		" Enter to confirm · Esc to cancel":                                                            true,
+		"Enter to select · ↑/↓ to\nnavigate · Esc to cancel":                                           true, // a narrow screen
+		"$ ":                                 false,
+		" Esc to cancel\n$ ":                 false,
+		" Esc to cancel\n\n\nuser@host:~$":   false,
+		" Esc to cancel\n10:41:07":           false,
+		" Esc to cancel · Tab to amend work": false,
+		"10:41:07":                           false,
+		" Tab to amend":                      false,
+		" Esc to cancel\n Esc to interrupt":  false,
+		" Esc to cancel\n" + rule + "\n❯ \n": false,
+		" Esc to cancel\n✶ Herding… (53s)":   false,
+		"The hint reads: Esc to cancel":      false,
+	} {
+		if got := fingerprint(bare+below) != ""; got != live {
+			t.Errorf("%q: live %v", below, got)
 		}
 	}
 }

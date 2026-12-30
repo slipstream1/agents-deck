@@ -154,7 +154,8 @@ would run as a command if Claude had exited to a shell, or accept a permission t
 - **Long questions.** A tile says "needs you" with no options, and you answer in aoe, when the question
   and its options are over 2000 characters, when the top of the dialog is more than 200 lines above the
   screen, or when the screen can't be read. The same goes for more than nine options, and for a dialog in
-  which other numbered lines could be taken for the options. Boards show only the start of a long command, marked "…": read
+  which other numbered lines could be taken for the options, or that has anything but its own hint line
+  below it (such as a shell prompt, after Claude ended). Boards show only the start of a long command, marked "…": read
   all of it in aoe before you approve it.
 - **Hidden characters.** One that can't be seen or that turns text around is shown as its number, such as
   `<U+202E>`, in questions, options and titles.

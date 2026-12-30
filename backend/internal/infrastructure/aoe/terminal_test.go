@@ -420,3 +420,41 @@ func TestInputOffSaysWhatHelps(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestReadTellsTheHistoryFromTheScreen(t *testing.T) {
+	server := ownServer(t)
+	var lines []string
+	for i := 1; i <= 100; i++ {
+		lines = append(lines, fmt.Sprintf("line %d", i))
+	}
+	startShell(t, server, tmuxSession, lines...)
+	a := Adapter{Server: server}
+	// The cursor stands on the last of the 50 rows.
+	s, err := a.Read(handle(tmuxSession), 200)
+	if err != nil || s.History != strings.Join(lines[:51], "\n") || s.Visible != strings.Join(lines[51:], "\n") {
+		t.Errorf("%+v, %v", s, err)
+	}
+	if s, err = a.Read(handle(tmuxSession), 3); err != nil || s.History != strings.Join(lines[48:51], "\n") || s.Visible != strings.Join(lines[51:], "\n") {
+		t.Errorf("3 back: %+v, %v", s, err)
+	}
+
+	startShell(t, server, "aoe_short_1", "one", "", "three")
+	if s, err = a.Read(handle("aoe_short_1"), 200); err != nil || s != (Screen{Visible: "one\n\nthree"}) {
+		t.Errorf("no history: %+v, %v", s, err)
+	}
+	if s, err = a.Read(handle("aoe_none_1"), 200); !errors.Is(err, ErrNoPane) || s != (Screen{}) {
+		t.Errorf("no session: %+v, %v", s, err)
+	}
+}
+
+// A tmux that doesn't say where the screen starts gives no screen.
+func TestReadThatCantTellTheScreen(t *testing.T) {
+	for name, then := range map[string]string{
+		"no mark": "echo 0; echo text", "no size": `echo; echo "$*"`, "nothing": ":", "an error": "exit 1",
+	} {
+		fakeTmux(t, "echo '0 0 %7 0 0 0 0'", then, "")
+		if s, err := (Adapter{Server: []string{"-S", "unused"}}).Read(handle(tmuxSession), 200); err == nil || s != (Screen{}) {
+			t.Errorf("%s: %+v, %v", name, s, err)
+		}
+	}
+}

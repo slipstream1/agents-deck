@@ -137,7 +137,7 @@ func (d *Daemon) answerInApp(t terminal.App, h terminal.Handle, id, promptID, ke
 	}
 	inAoe := e.A.App == "aoe"
 	if inAoe {
-		if err := aoeStillAsks(t, h, e.AoeAsked); err != nil {
+		if err := d.aoeStillAsks(h, e.AoeAsked); err != nil {
 			return err
 		}
 	}
