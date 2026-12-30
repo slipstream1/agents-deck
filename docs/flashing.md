@@ -260,6 +260,7 @@ From the root of the clone, the command for your board:
 | 2.8″ round | `waveshare-touch-lcd-28c` | `idf5` (USB and Wi-Fi) | `pio run -d firmware/devices/waveshare-touch-lcd-28c/idf5 -e idf5 -t upload` |
 | 2.1″ round | `waveshare-touch-lcd-21` | `idf5` (USB and Wi-Fi) | `pio run -d firmware/devices/waveshare-touch-lcd-21/idf5 -e idf5 -t upload` |
 | 4″ square | `waveshare-touch-lcd-4` | `idf5` (USB and Wi-Fi) | `pio run -d firmware/devices/waveshare-touch-lcd-4/idf5 -e idf5 -t upload` |
+| Guition 4848S040 | `guition-4848s040` | `idf5` (USB and Wi-Fi) | `pio run -d firmware/devices/guition-4848s040/idf5 -e idf5 -t upload` |
 | 1.8″ AMOLED | `waveshare-touch-amoled-18` | `idf5` (USB and Wi-Fi) | `pio run -d firmware/devices/waveshare-touch-amoled-18/idf5 -e idf5 -t upload` |
 | LilyGO T4-S3 | `lilygo-t4-s3` | `idf5` (USB and Wi-Fi) | `pio run -d firmware/devices/lilygo-t4-s3/idf5 -e idf5 -t upload` |
 | 1.47″ strip | `waveshare-lcd-147` | `idf5` (USB only) | `pio run -d firmware/devices/waveshare-lcd-147/idf5 -e idf5 -t upload` |

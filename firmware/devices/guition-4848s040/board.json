@@ -1,0 +1,16 @@
+{
+  "name": "Guition ESP32-S3-4848S040",
+  "chip": "esp32s3",
+  "types": [
+    "guition-4848s040"
+  ],
+  "usb": [
+    {
+      "vid": "1a86",
+      "pid": "7523"
+    }
+  ],
+  "flash_size": 16777216,
+  "wifi": true,
+  "picture": "docs/images/devices/lcd4-home.png"
+}
