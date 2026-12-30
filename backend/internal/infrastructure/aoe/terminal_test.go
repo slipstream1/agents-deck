@@ -17,7 +17,7 @@ import (
 	"github.com/brushknight/agents-deck/backend/internal/infrastructure/tmuxtest"
 )
 
-const agent = "aoe_Fix_login_0a1b2c3d"
+const tmuxSession = "aoe_Fix_login_0a1b2c3d"
 
 // The terminal contract on a real tmux server of the test's own, set up as
 // the deck's own tmux contract is. A second session whose name starts with
@@ -30,15 +30,15 @@ func TestTerminalContract(t *testing.T) {
 	}
 	wide := strings.Repeat("wide-", 50) + "end"
 	screen := append(append([]string{}, history...), "  deck contract ready", "    indented by four", wide)
-	keys := startShell(t, server, agent, screen...)
-	otherKeys := startShell(t, server, agent+"_1", "the other session")
+	keys := startShell(t, server, tmuxSession, screen...)
+	otherKeys := startShell(t, server, tmuxSession+"_1", "the other session")
 
-	live := []Session{{Tmux: agent}, {ID: "unusable"}}
+	live := []Session{{Tmux: tmuxSession}, {ID: "unusable"}}
 	a := Adapter{Server: server, Sessions: func() ([]Session, error) { return live, nil }}
 	read := 0
 	terminaltest.Run(t, terminaltest.Case{
 		Term:   a,
-		Handle: terminal.Handle{App: "aoe", ID: agent},
+		Handle: terminal.Handle{App: "aoe", ID: tmuxSession},
 		Sent: func(t *testing.T, want string) string {
 			var got []byte
 			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -66,7 +66,7 @@ func TestTerminalContract(t *testing.T) {
 		Back:     strings.Join(screen[15:], "\n"),
 		FocusErr: func(err error) bool { return errors.Is(err, ErrNoWindow) },
 		Gone: func(t *testing.T) {
-			tm(t, server, "kill-session", "-t", "="+agent)
+			tm(t, server, "kill-session", "-t", "="+tmuxSession)
 			live = nil
 		},
 		After: func(t *testing.T, ask string) {
@@ -85,14 +85,14 @@ func TestTypesIntoTheFirstPaneOfTheFirstWindow(t *testing.T) {
 			startShell(t, server, "starter", "x")
 			tm(t, server, "set-option", "-g", "base-index", base)
 			tm(t, server, "set-option", "-g", "pane-base-index", base)
-			first := startShell(t, server, agent, "first")
+			first := startShell(t, server, tmuxSession, "first")
 			split, splitKeys := shell(t, "split")
-			tm(t, server, append([]string{"split-window", "-t", "=" + agent + ":"}, split...)...)
+			tm(t, server, append([]string{"split-window", "-t", "=" + tmuxSession + ":"}, split...)...)
 			window, windowKeys := shell(t, "window")
-			tm(t, server, append([]string{"new-window", "-t", "=" + agent + ":"}, window...)...)
+			tm(t, server, append([]string{"new-window", "-t", "=" + tmuxSession + ":"}, window...)...)
 			waitFor(t, func() bool { return exists(splitKeys) && exists(windowKeys) })
 
-			if err := (Adapter{Server: server}).Send(handle(agent), "2"); err != nil {
+			if err := (Adapter{Server: server}).Send(handle(tmuxSession), "2"); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, func() bool { return read(first) == "2" })
@@ -131,23 +131,23 @@ func TestUnsureNameTypesNothing(t *testing.T) {
 
 func TestCopyModeTypesNothing(t *testing.T) {
 	server := ownServer(t)
-	keys := startShell(t, server, agent, "the agent")
-	tm(t, server, "copy-mode", "-t", "="+agent+":")
+	keys := startShell(t, server, tmuxSession, "the agent")
+	tm(t, server, "copy-mode", "-t", "="+tmuxSession+":")
 	a := Adapter{Server: server}
-	if err := a.Send(handle(agent), "q", terminal.Escape); !errors.Is(err, ErrCopyMode) {
+	if err := a.Send(handle(tmuxSession), "q", terminal.Escape); !errors.Is(err, ErrCopyMode) {
 		t.Errorf("send: %v", err)
 	}
-	if err := a.Paste(handle(agent), "x"); !errors.Is(err, ErrCopyMode) {
+	if err := a.Paste(handle(tmuxSession), "x"); !errors.Is(err, ErrCopyMode) {
 		t.Errorf("paste: %v", err)
 	}
-	if s, err := a.Capture(handle(agent), 0); err != nil || s != "the agent" {
+	if s, err := a.Capture(handle(tmuxSession), 0); err != nil || s != "the agent" {
 		t.Errorf("capture: %q, %v", s, err)
 	}
 	time.Sleep(100 * time.Millisecond)
 	if s := read(keys); s != "" {
 		t.Errorf("typed %q", s)
 	}
-	if mode := tm(t, server, "display-message", "-p", "-t", "="+agent+":", "#{pane_in_mode}"); mode != "1" {
+	if mode := tm(t, server, "display-message", "-p", "-t", "="+tmuxSession+":", "#{pane_in_mode}"); mode != "1" {
 		t.Errorf("the pane left copy mode (%s)", mode)
 	}
 }
@@ -155,19 +155,19 @@ func TestCopyModeTypesNothing(t *testing.T) {
 // With synchronize-panes on, tmux would type into the other panes as well.
 func TestSynchronizedPanesTypeNothing(t *testing.T) {
 	server := ownServer(t)
-	keys := startShell(t, server, agent, "the agent")
+	keys := startShell(t, server, tmuxSession, "the agent")
 	other, otherKeys := shell(t, "split")
-	tm(t, server, append([]string{"split-window", "-d", "-t", "=" + agent + ":"}, other...)...)
+	tm(t, server, append([]string{"split-window", "-d", "-t", "=" + tmuxSession + ":"}, other...)...)
 	waitFor(t, func() bool { return exists(otherKeys) })
-	tm(t, server, "set-option", "-w", "-t", "="+agent+":", "synchronize-panes", "on")
+	tm(t, server, "set-option", "-w", "-t", "="+tmuxSession+":", "synchronize-panes", "on")
 	a := Adapter{Server: server}
-	if err := a.Send(handle(agent), "x", terminal.Enter); !errors.Is(err, ErrSynchronized) {
+	if err := a.Send(handle(tmuxSession), "x", terminal.Enter); !errors.Is(err, ErrSynchronized) {
 		t.Errorf("send: %v", err)
 	}
-	if err := a.Paste(handle(agent), "x"); !errors.Is(err, ErrSynchronized) {
+	if err := a.Paste(handle(tmuxSession), "x"); !errors.Is(err, ErrSynchronized) {
 		t.Errorf("paste: %v", err)
 	}
-	if s, err := a.Capture(handle(agent), 0); err != nil || s != "the agent" {
+	if s, err := a.Capture(handle(tmuxSession), 0); err != nil || s != "the agent" {
 		t.Errorf("capture: %q, %v", s, err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -179,16 +179,16 @@ func TestSynchronizedPanesTypeNothing(t *testing.T) {
 // tmux drops keys for a pane with its input off, and says it sent them.
 func TestInputOffTypesNothing(t *testing.T) {
 	server := ownServer(t)
-	keys := startShell(t, server, agent, "the agent")
-	tm(t, server, "select-pane", "-d", "-t", "="+agent+":")
+	keys := startShell(t, server, tmuxSession, "the agent")
+	tm(t, server, "select-pane", "-d", "-t", "="+tmuxSession+":")
 	a := Adapter{Server: server}
-	if err := a.Send(handle(agent), "x", terminal.Enter); !errors.Is(err, ErrInputOff) {
+	if err := a.Send(handle(tmuxSession), "x", terminal.Enter); !errors.Is(err, ErrInputOff) {
 		t.Errorf("send: %v", err)
 	}
-	if err := a.Paste(handle(agent), "x"); !errors.Is(err, ErrInputOff) {
+	if err := a.Paste(handle(tmuxSession), "x"); !errors.Is(err, ErrInputOff) {
 		t.Errorf("paste: %v", err)
 	}
-	if s, err := a.Capture(handle(agent), 0); err != nil || s != "the agent" {
+	if s, err := a.Capture(handle(tmuxSession), 0); err != nil || s != "the agent" {
 		t.Errorf("capture: %q, %v", s, err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -199,8 +199,8 @@ func TestInputOffTypesNothing(t *testing.T) {
 
 func TestTextThatLooksLikeAFlag(t *testing.T) {
 	server := ownServer(t)
-	keys := startShell(t, server, agent, "the agent")
-	if err := (Adapter{Server: server}).Send(handle(agent), "-x"); err != nil {
+	keys := startShell(t, server, tmuxSession, "the agent")
+	if err := (Adapter{Server: server}).Send(handle(tmuxSession), "-x"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return read(keys) == "-x" })
@@ -209,23 +209,23 @@ func TestTextThatLooksLikeAFlag(t *testing.T) {
 // A dead pane is refused, also with a live one beside it.
 func TestDeadPane(t *testing.T) {
 	server := ownServer(t)
-	startShell(t, server, agent, "the agent")
+	startShell(t, server, tmuxSession, "the agent")
 	other, otherKeys := shell(t, "split")
-	tm(t, server, append([]string{"split-window", "-d", "-t", "=" + agent + ":"}, other...)...)
+	tm(t, server, append([]string{"split-window", "-d", "-t", "=" + tmuxSession + ":"}, other...)...)
 	waitFor(t, func() bool { return exists(otherKeys) })
-	tm(t, server, "set-option", "-w", "-t", "="+agent+":", "remain-on-exit", "on")
-	tm(t, server, "respawn-pane", "-k", "-t", "="+agent+":0.0", "true")
+	tm(t, server, "set-option", "-w", "-t", "="+tmuxSession+":", "remain-on-exit", "on")
+	tm(t, server, "respawn-pane", "-k", "-t", "="+tmuxSession+":0.0", "true")
 	waitFor(t, func() bool {
-		return tm(t, server, "display-message", "-p", "-t", "="+agent+":0.0", "#{pane_dead}") == "1"
+		return tm(t, server, "display-message", "-p", "-t", "="+tmuxSession+":0.0", "#{pane_dead}") == "1"
 	})
 	a := Adapter{Server: server}
-	if err := a.Send(handle(agent), "x"); !errors.Is(err, ErrNoPane) {
+	if err := a.Send(handle(tmuxSession), "x"); !errors.Is(err, ErrNoPane) {
 		t.Errorf("send: %v", err)
 	}
-	if err := a.Paste(handle(agent), "x"); !errors.Is(err, ErrNoPane) {
+	if err := a.Paste(handle(tmuxSession), "x"); !errors.Is(err, ErrNoPane) {
 		t.Errorf("paste: %v", err)
 	}
-	if _, err := a.Capture(handle(agent), 0); !errors.Is(err, ErrNoPane) {
+	if _, err := a.Capture(handle(tmuxSession), 0); !errors.Is(err, ErrNoPane) {
 		t.Errorf("capture: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -236,10 +236,10 @@ func TestDeadPane(t *testing.T) {
 
 func TestKeysItCannotPress(t *testing.T) {
 	server := ownServer(t)
-	keys := startShell(t, server, agent, "the agent")
+	keys := startShell(t, server, tmuxSession, "the agent")
 	a := Adapter{Server: server}
 	for _, k := range []terminal.Key{terminal.ClearLine, terminal.Backspace, "C-c"} {
-		if err := a.Send(handle(agent), "x", terminal.Enter, k); !errors.Is(err, terminal.ErrNoKey) {
+		if err := a.Send(handle(tmuxSession), "x", terminal.Enter, k); !errors.Is(err, terminal.ErrNoKey) {
 			t.Errorf("%s: %v", k, err)
 		}
 	}
@@ -272,9 +272,9 @@ func TestTmuxThatFails(t *testing.T) {
 			a := Adapter{Server: []string{"-S", "unused"}}
 			var err error
 			if c.paste {
-				err = a.Paste(handle(agent), "x")
+				err = a.Paste(handle(tmuxSession), "x")
 			} else {
-				err = a.Send(handle(agent), "x", terminal.Enter)
+				err = a.Send(handle(tmuxSession), "x", terminal.Enter)
 			}
 			if err == nil || errors.Is(err, context.DeadlineExceeded) != (c.hangs != "") {
 				t.Errorf("error: %v", err)
@@ -313,7 +313,7 @@ func TestDefaultServerIsRefusedUnderTest(t *testing.T) {
 			t.Error("the default server was not refused")
 		}
 	}()
-	_, _ = (Adapter{}).Capture(handle(agent), 0)
+	_, _ = (Adapter{}).Capture(handle(tmuxSession), 0)
 }
 
 func handle(name string) terminal.Handle { return terminal.Handle{App: "aoe", ID: name} }

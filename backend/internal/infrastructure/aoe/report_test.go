@@ -1,0 +1,510 @@
+package aoe
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/sessions"
+	"github.com/brushknight/agents-deck/backend/internal/domain/model"
+	"github.com/brushknight/agents-deck/backend/internal/domain/redact"
+	"github.com/brushknight/agents-deck/backend/internal/infrastructure/claude"
+)
+
+const rule = "────────────────────────────────────────────────────────────"
+
+const permission = `✻ Cooking… (12s · ↓ 1.2k tokens)
+⏺ Bash(date > now.txt)
+  ⎿  Waiting…
+` + rule + `
+ Bash command
+   date > now.txt
+   Write current date to now.txt
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /work/api from this project
+   3. No
+ Esc to cancel · Tab to amend · 10:41:07`
+
+const question = rule + `
+ ☐ Color
+Which color do you prefer?
+❯ 1. Red
+     A warm, vibrant color
+  2. Green
+     A natural, calming color
+  3. Type something.
+` + rule + `
+  4. Chat about this
+Enter to select · ↑/↓ to navigate · Esc to cancel`
+
+const toppings = `❯ make me a pizza
+` + rule + `
+←  ☒ Color  ☐ Size  ☐ Toppings  ✔ Submit  →
+
+Which toppings?
+
+❯ 1. [✔] Cheese
+         Cheese
+  2. [ ] Ham
+         Ham
+  3. [ ] Type something
+     Submit
+` + rule + `
+  4. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel`
+
+const size = `❯ make me a pizza
+` + rule + `
+←  ☒ Color  ☐ Size  ☐ Toppings  ✔ Submit  →
+
+Which size?
+
+❯ 1. Small
+  2. Large
+  3. Type something.
+` + rule + `
+  4. Chat about this`
+
+const review = rule + `
+←  ☒ Color  ☒ Size  ☒ Toppings  ✔ Submit  →
+
+Review your answers
+
+ ● Which color?
+   → Green
+Ready to submit your answers?
+
+❯ 1. Submit answers
+  2. Cancel`
+
+// A reply with a list above the box you type in, and above a dialog without
+// numbers.
+const (
+	listInReply = "⏺ Next steps:\n  1. Build\n  2. Test\n" + rule + "\n❯ \n" + rule
+	listAbove   = "⏺ Next steps:\n  1. Build\n  2. Test\n" + rule + "\n Trust this folder?\n ❯ No, exit\n   Yes"
+)
+
+const noDialog = "⏺ Done.\n" + rule + "\n❯ \n" + rule
+
+var t0 = time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
+
+func after(d time.Duration) time.Time { return t0.Add(d) }
+
+// approve is the dialog for a command.
+func approve(command ...string) string {
+	return "⏺ Bash\n" + rule + "\n Bash command\n   " + strings.Join(command, "\n   ") +
+		"\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel"
+}
+
+// tail is a transcript read: the title Claude gave the session, for an agent
+// whose transcript is at path and not read yet.
+type tail struct{ path, title string }
+
+func (r tail) Apply(e *sessions.Entry) bool {
+	if e.Transcript != r.path || e.Offset != 0 {
+		return false
+	}
+	e.A.AITitle, e.Offset = r.title, 1
+	e.A.Title = e.DisplayTitle()
+	return true
+}
+
+func session(status string) Session {
+	return Session{ID: "1", Profile: "main", Title: "fix the login", Tool: "claude", Path: "/work/api",
+		Status: status, ClaudeID: "s1", Tmux: "aoe_fix_1"}
+}
+
+func entry(status model.Status) *sessions.Entry {
+	e := &sessions.Entry{External: true, SessionID: "s1", Transcript: "/work/s1.jsonl", Session: sessions.Aoe("aoe_fix_1")}
+	e.TitleSet = true
+	e.A = model.Agent{ID: "a12345", Tool: "claude", App: "aoe", Status: status, Title: "fix the login", Cwd: "/work/api", Folder: "api"}
+	return e
+}
+
+// poll applies what one read of the session gave, as the store does.
+func poll(e *sessions.Entry, status, screen string, at time.Time) bool {
+	changed := Report{Session: session(status), Transcript: "/work/s1.jsonl", Screen: screen, Now: at}.Apply(e)
+	redact.Prompt(e.A.Waiting)
+	return changed
+}
+
+// answered is what the deck does to the agent once it has typed an answer.
+func answered(e *sessions.Entry, at time.Time) {
+	e.SetStatus(model.Running)
+	e.AoeHeld = at
+}
+
+func labels(p *model.Prompt) string {
+	if p == nil {
+		return "no prompt"
+	}
+	var out []string
+	for _, o := range p.Options {
+		out = append(out, o.Key+"="+o.Label)
+	}
+	return strings.Join(out, " | ")
+}
+
+func TestFingerprintIgnoresWhatMoves(t *testing.T) {
+	for name, c := range map[string][2]string{
+		"highlight": {permission, strings.NewReplacer(" ❯ 1.", "   1.", "   3.", " ❯ 3.").Replace(permission)},
+		"highlight on a row without a number": {toppings,
+			strings.NewReplacer("❯ 1.", "  1.", "     Submit", "   ❯ Submit").Replace(toppings)},
+		"spinner":         {permission, strings.Replace(permission, "✻ Cooking… (12s · ↓ 1.2k tokens)", "✶ Cooking… (14s · ↓ 1.3k tokens)", 1)},
+		"clock":           {permission, strings.Replace(permission, "10:41:07", "10:41:09", 1)},
+		"trailing spaces": {permission, strings.ReplaceAll(permission, "\n", "   \n") + "  \n\n"},
+		"older output":    {permission, "one more line\n" + permission},
+	} {
+		if a, b := Fingerprint(c[0]), Fingerprint(c[1]); a == "" || a != b {
+			t.Errorf("%s: %q, then %q", name, a, b)
+		}
+	}
+}
+
+func TestFingerprintTellsDialogsApart(t *testing.T) {
+	var last8 []string
+	for i := range 8 {
+		last8 = append(last8, fmt.Sprintf("step %d", i))
+	}
+	long := func(first string) string {
+		return approve(append([]string{first, "a", "b", "c", "d", "e"}, last8...)...)
+	}
+	wrapped := func(end string) string {
+		return strings.Replace(approve("make"), "   2. No\n", "   2. No, and don't ask again for commands like\n      "+end+"\n", 1)
+	}
+	for name, c := range map[string][2]string{
+		"question":                        {question, strings.Replace(question, "do you prefer", "do you hate", 1)},
+		"command":                         {approve("make build"), approve("make clean")},
+		"command, same last 8 lines":      {long("make build"), long("make clean")},
+		"command, above a line of dashes": {approve("make build", "----------", "done"), approve("make clean", "----------", "done")},
+		"command, above a drawn line":     {approve("make build", rule, "done"), approve("make clean", rule, "done")},
+		"command, a redirection":          {approve("echo a", "> b"), approve("echo a", "  b")},
+		"command, dialog taller than the screen": {strings.TrimPrefix(long("make build"), "⏺ Bash\n"+rule+"\n"),
+			strings.TrimPrefix(long("make clean"), "⏺ Bash\n"+rule+"\n")},
+		"first option":             {question, strings.Replace(question, "1. Red", "1. Pink", 1)},
+		"an option's description":  {question, strings.Replace(question, "natural", "bright", 1)},
+		"last option":              {permission, strings.Replace(permission, "3. No", "3. Never", 1)},
+		"last option, second line": {wrapped("make"), wrapped("rm")},
+		"one option more":          {approve("make"), strings.Replace(approve("make"), "   2. No\n", "   2. No\n   3. Later\n", 1)},
+		"a tick":                   {toppings, strings.Replace(toppings, "[ ] Ham", "[✔] Ham", 1)},
+		"the form's tab":           {toppings, size},
+	} {
+		if a, b := Fingerprint(c[0]), Fingerprint(c[1]); a == "" || b == "" || a == b {
+			t.Errorf("%s: %q and %q", name, a, b)
+		}
+	}
+}
+
+func TestFingerprintWithoutAQuestion(t *testing.T) {
+	for _, s := range []string{"", noDialog, rule + "\n Trust this folder?\n ❯ No, exit\n   Yes", "1. only one", listInReply, listAbove} {
+		if f := Fingerprint(s); f != "" {
+			t.Errorf("%q: %q", s, f)
+		}
+	}
+}
+
+func TestStatus(t *testing.T) {
+	for _, c := range []struct {
+		aoe  string
+		turn bool
+		from model.Status
+		want model.Status
+	}{
+		{"Running", true, model.Idle, model.Running},
+		{"Running", false, model.Idle, model.Running},
+		{"Starting", false, model.Idle, model.Running},
+		{"Running", false, model.Error, model.Running},
+		{"Waiting", true, model.Running, model.Waiting},
+		{"Idle", false, model.Running, model.Idle},
+		{"Idle", false, model.Waiting, model.Idle},
+		{"Idle", false, model.Error, model.Idle},
+		{"Idle", true, model.Idle, model.Running},
+		{"Error", false, model.Running, model.Error},
+		{"Hibernating", false, model.Running, model.Running},
+		{"Hibernating", true, model.Idle, model.Idle},
+		{"Hibernating", false, model.Error, model.Error},
+	} {
+		e := entry(c.from)
+		r := Report{Session: session(c.aoe), Transcript: e.Transcript, Turn: c.turn, Screen: permission, Now: t0}
+		changed := r.Apply(e)
+		if e.A.Status != c.want || changed != (c.from != c.want) {
+			t.Errorf("%s (turn %v) on %s: %s, changed %v; want %s", c.aoe, c.turn, c.from, e.A.Status, changed, c.want)
+		}
+		if r.Apply(e) {
+			t.Errorf("%s (turn %v) on %s: a second read changed it", c.aoe, c.turn, c.from)
+		}
+	}
+}
+
+func TestUnknownStatusKeepsTheQuestion(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", permission, t0)
+	id := e.A.Waiting.ID
+	if poll(e, "Hibernating", "", t0) || e.A.Status != model.Waiting || e.A.Waiting.ID != id {
+		t.Fatalf("%s, %+v", e.A.Status, e.A.Waiting)
+	}
+}
+
+// An API error read from the transcript stands while aoe calls the session idle.
+func TestIdleKeepsTheTranscriptsError(t *testing.T) {
+	e := entry(model.Error)
+	e.A.Error = &model.ErrInfo{Message: "overloaded"}
+	if poll(e, "Idle", "", t0) || e.A.Status != model.Error || e.A.Error == nil {
+		t.Fatalf("%s, %+v", e.A.Status, e.A.Error)
+	}
+}
+
+func TestActivityAndLastActive(t *testing.T) {
+	e := entry(model.Idle)
+	r := Report{Session: session("Running"), Transcript: e.Transcript, Turn: true, Tool: "Read", Now: t0}
+	if !r.Apply(e) || e.A.Activity == nil || e.A.Activity.Tool != "Read" || !e.A.LastActive.Equal(t0) {
+		t.Fatalf("%+v at %v", e.A.Activity, e.A.LastActive)
+	}
+	r.Tool = ""
+	if !r.Apply(e) || e.A.Activity != nil {
+		t.Fatalf("the tool is over: %+v", e.A.Activity)
+	}
+}
+
+func TestUnseenWhenATurnFinishes(t *testing.T) {
+	e := entry(model.Idle)
+	poll(e, "Idle", "", t0)
+	if e.A.Unseen {
+		t.Fatal("no turn finished yet")
+	}
+	poll(e, "Running", "", t0)
+	poll(e, "Idle", "", t0)
+	if !e.A.Unseen {
+		t.Fatal("the turn finished")
+	}
+	poll(e, "Running", "", t0)
+	if e.A.Unseen {
+		t.Fatal("a new turn")
+	}
+}
+
+// aoe says Running while only subagents work: the turn is over, and the
+// agent goes idle when they are done.
+func TestSubagentsAtWorkBetweenTurns(t *testing.T) {
+	for _, from := range []model.Status{model.Running, model.Waiting, model.Idle} {
+		e := entry(from)
+		r := Report{Session: session("Running"), Transcript: e.Transcript, Subagents: []model.Subagent{{ID: "x1", Title: "look"}}, Now: t0}
+		if !r.Apply(e) || e.A.Status != model.Running || !e.Background || len(e.A.Subagents) != 1 {
+			t.Fatalf("from %s: %s, background %v, %+v", from, e.A.Status, e.Background, e.A.Subagents)
+		}
+		if r.Apply(e) {
+			t.Fatalf("from %s: a second read changed it", from)
+		}
+		r.Session.Status, r.Subagents = "Idle", nil
+		if !r.Apply(e) || e.A.Status != model.Idle || !e.A.Unseen {
+			t.Fatalf("from %s, subagents done: %s", from, e.A.Status)
+		}
+	}
+}
+
+func TestTitleIsAoes(t *testing.T) {
+	e := entry(model.Idle)
+	e.TitleSet, e.A.Title = false, "api"
+	r := Report{Session: session("Idle"), Transcript: e.Transcript, Tail: tail{e.Transcript, "Repair sign-in"}, Now: t0}
+	if !r.Apply(e) || e.A.Title != "fix the login" || !e.TitleSet || e.A.AITitle != "Repair sign-in" {
+		t.Fatalf("title %q (Claude's %q)", e.A.Title, e.A.AITitle)
+	}
+	r.Session.Title = "fix the logout"
+	if !r.Apply(e) || e.A.Title != "fix the logout" {
+		t.Fatalf("renamed: %q", e.A.Title)
+	}
+}
+
+func TestNewClaudeSessionStartsTheTranscriptOver(t *testing.T) {
+	e := entry(model.Idle)
+	e.Offset, e.Pending = 900, `{"type":"assi`
+	r := Report{Session: session("Idle"), Transcript: "/work/s2.jsonl", Tail: tail{"/work/s2.jsonl", "New"}, Now: t0}
+	r.Session.ClaudeID, r.Session.Tmux, r.Session.Path = "s2", "aoe_fix_2", "/work/web"
+	if !r.Apply(e) || e.SessionID != "s2" || e.Transcript != "/work/s2.jsonl" || e.Pending != "" || e.A.AITitle != "New" {
+		t.Fatalf("%s %s %+v", e.SessionID, e.Transcript, e.TranscriptTail)
+	}
+	if e.AoeTmux != "aoe_fix_2" || e.A.Cwd != "/work/web" || e.A.Folder != "web" {
+		t.Fatalf("tmux %s, folder %s", e.AoeTmux, e.A.Cwd)
+	}
+}
+
+func TestClaudeSessionLearnedInSteps(t *testing.T) {
+	e := entry(model.Idle)
+	r := Report{Session: session("Idle"), Now: t0}
+	r.Session.ClaudeID = ""
+	if r.Apply(e) || e.SessionID != "s1" || e.Transcript == "" {
+		t.Fatalf("aoe doesn't say which session: %q %q", e.SessionID, e.Transcript)
+	}
+	r.Session.ClaudeID = "s2"
+	if !r.Apply(e) || e.SessionID != "s2" || e.Transcript != "" {
+		t.Fatalf("no transcript yet: %q %q", e.SessionID, e.Transcript)
+	}
+	r.Transcript, r.Tail = "/work/s2.jsonl", tail{"/work/s2.jsonl", "New"}
+	if !r.Apply(e) || e.Transcript != "/work/s2.jsonl" || e.A.AITitle != "New" {
+		t.Fatalf("its transcript appeared: %q", e.Transcript)
+	}
+}
+
+func TestQuestionKeepsItsIDWhileOnScreen(t *testing.T) {
+	for name, c := range map[string]struct{ screen, title, options string }{
+		"permission":    {permission, "do you want to proceed?", "1=yes | 2=yes, and always allow access to /work/api from this project | 3=no"},
+		"question":      {question, "which color do you prefer?", "1=red | 2=green | 3=type something. | 4=chat about this"},
+		"form":          {toppings, "which toppings?", "1=Cheese | 2=Ham | 3=next — on to the next tab"},
+		"form's review": {review, "submit these answers?", "1=submit answers | 2=cancel"},
+		"a secret":      {approve("deploy --token=" + "abcdef0123456789"), "do you want to proceed?", "1=yes | 2=no"},
+	} {
+		e := entry(model.Running)
+		if !poll(e, "Waiting", c.screen, t0) || e.A.Status != model.Waiting || e.A.Waiting == nil {
+			t.Fatalf("%s: %s", name, e.A.Status)
+		}
+		p := e.A.Waiting
+		if p.Title != c.title || labels(p) != c.options || !strings.HasSuffix(p.Context, "in aoe") || e.AoeAsked != Fingerprint(c.screen) {
+			t.Fatalf("%s: %q, %s, %q", name, p.Title, labels(p), p.Context)
+		}
+		for i := range 4 {
+			if poll(e, "Waiting", c.screen, after(time.Duration(i+1)*2*time.Second)) || e.A.Waiting.ID != p.ID {
+				t.Fatalf("%s, poll %d: %s, was %s", name, i+2, e.A.Waiting.ID, p.ID)
+			}
+		}
+	}
+}
+
+// Ten lines above the options are all shown.
+func TestQuestionShowsTheWholeCommand(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", approve("one", "two", "three", "four", "five", "six", "seven", "eight"), t0)
+	if d := e.A.Waiting.Detail; !strings.HasPrefix(d, "Bash command\none\ntwo") {
+		t.Fatalf("detail %q", d)
+	}
+}
+
+func TestNextOnAPickAnyTabStaysTab(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", toppings, t0)
+	poll(e, "Waiting", toppings, t0)
+	if k := claude.ScreenFormKey(e, "3"); k != "\t" {
+		t.Fatalf("next types %q", k)
+	}
+}
+
+func TestChangedQuestionIsNew(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", approve("make build"), t0)
+	first := e.A.Waiting.ID
+	if !poll(e, "Waiting", approve("make clean"), t0) || e.A.Waiting.ID == first || !strings.Contains(e.A.Waiting.Detail, "make clean") {
+		t.Fatalf("was %s: %+v", first, e.A.Waiting)
+	}
+}
+
+// What is shown is read from the dialog alone, not from a form further up.
+func TestQuestionIsReadFromTheDialog(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", toppings+"\n"+permission, t0)
+	if e.A.Waiting.Title != "do you want to proceed?" || len(e.A.Waiting.Options) != 3 {
+		t.Fatalf("%q, %s", e.A.Waiting.Title, labels(e.A.Waiting))
+	}
+}
+
+func TestAnsweredQuestionIsHeldSixSeconds(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", permission, t0)
+	first := e.A.Waiting.ID
+	answered(e, t0)
+	for _, d := range []time.Duration{time.Second, 4 * time.Second, 6 * time.Second} {
+		if poll(e, "Waiting", permission, after(d)) || e.A.Status != model.Running || e.A.Waiting != nil {
+			t.Fatalf("after %s: %s %+v", d, e.A.Status, e.A.Waiting)
+		}
+	}
+	if !poll(e, "Waiting", permission, after(6*time.Second+time.Millisecond)) || e.A.Waiting == nil || e.A.Waiting.ID == first || !e.AoeHeld.IsZero() {
+		t.Fatalf("still there: %s %+v, held %v", e.A.Status, e.A.Waiting, e.AoeHeld)
+	}
+}
+
+func TestAnsweredThenAnotherQuestion(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", permission, t0)
+	answered(e, t0)
+	if !poll(e, "Waiting", question, after(time.Second)) || e.A.Waiting == nil || !e.AoeHeld.IsZero() {
+		t.Fatalf("%s %+v, held %v", e.A.Status, e.A.Waiting, e.AoeHeld)
+	}
+}
+
+func TestAnsweredQuestionGoneAndBack(t *testing.T) {
+	for name, gone := range map[string]struct{ status, screen string }{
+		"working":        {"Running", ""},
+		"idle":           {"Idle", ""},
+		"error":          {"Error", ""},
+		"off the screen": {"Waiting", noDialog},
+	} {
+		e := entry(model.Running)
+		poll(e, "Waiting", permission, t0)
+		answered(e, t0)
+		poll(e, gone.status, gone.screen, after(time.Second))
+		if e.A.Waiting != nil {
+			t.Fatalf("%s: %+v", name, e.A.Waiting)
+		}
+		if !poll(e, "Waiting", permission, after(2*time.Second)) || e.A.Waiting == nil || !e.AoeHeld.IsZero() {
+			t.Fatalf("%s, then back: %s, held %v", name, e.A.Status, e.AoeHeld)
+		}
+	}
+}
+
+// After an answer aoe can say Waiting a little longer than the dialog is on
+// screen, and a failed read doesn't show the question has gone.
+func TestAnsweredThenNothingToRead(t *testing.T) {
+	for name, screen := range map[string]string{"no dialog": noDialog, "a list in the reply": listInReply, "a failed read": ""} {
+		e := entry(model.Running)
+		poll(e, "Waiting", permission, t0)
+		answered(e, t0)
+		if poll(e, "Waiting", screen, after(time.Second)) || e.A.Waiting != nil {
+			t.Fatalf("%s: %+v", name, e.A.Waiting)
+		}
+		if !poll(e, "Waiting", screen, after(7*time.Second)) || e.A.Waiting == nil || e.A.Waiting.Kind != "input" {
+			t.Fatalf("%s, 7 s later: %+v", name, e.A.Waiting)
+		}
+	}
+	e := entry(model.Running)
+	poll(e, "Waiting", permission, t0)
+	answered(e, t0)
+	poll(e, "Waiting", "", after(time.Second))
+	if poll(e, "Waiting", permission, after(2*time.Second)) || e.A.Waiting != nil {
+		t.Fatalf("the same question after a failed read: %+v", e.A.Waiting)
+	}
+}
+
+func TestUnreadableScreen(t *testing.T) {
+	for _, screen := range []string{"", noDialog} {
+		e := entry(model.Running)
+		r := Report{Session: session("Waiting"), Transcript: e.Transcript, Turn: true, Tool: "Bash", Screen: screen, Now: t0}
+		if !r.Apply(e) || e.A.Waiting == nil || e.A.Waiting.Kind != "input" || len(e.A.Waiting.Options) != 0 || e.AoeAsked != "" {
+			t.Fatalf("%q: %+v", screen, e.A.Waiting)
+		}
+		id := e.A.Waiting.ID
+		if r.Apply(e) || e.A.Waiting.ID != id {
+			t.Fatalf("%q: a second read made a new one", screen)
+		}
+		r.Screen = permission
+		if !r.Apply(e) || len(e.A.Waiting.Options) != 3 {
+			t.Fatalf("readable now: %+v", e.A.Waiting)
+		}
+	}
+}
+
+func TestOtherToolsGetStatusOnly(t *testing.T) {
+	e := entry(model.Idle)
+	e.A.Tool, e.SessionID, e.Transcript = "codex", "", ""
+	r := Report{Session: session("Waiting"), Transcript: "/work/s1.jsonl", Tail: tail{"/work/s1.jsonl", "New"},
+		Subagents: []model.Subagent{{ID: "x1"}}, Turn: true, Tool: "Bash", Screen: permission, Now: t0}
+	r.Session.Tool = "codex"
+	if !r.Apply(e) || e.A.Status != model.Waiting || e.A.Waiting.Kind != "input" || len(e.A.Waiting.Options) != 0 {
+		t.Fatalf("%s %+v", e.A.Status, e.A.Waiting)
+	}
+	r.Session.Status = "Idle"
+	r.Apply(e)
+	if e.A.Status != model.Idle || e.A.Tool != "codex" || e.SessionID != "" || e.Transcript != "" || e.A.AITitle != "" || len(e.A.Subagents) != 0 {
+		t.Fatalf("%+v", e)
+	}
+}
