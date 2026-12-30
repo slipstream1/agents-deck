@@ -201,8 +201,8 @@ var _ sessions.Report = Report{}
 // claude only aoe's own words count.
 func (r Report) Apply(e *sessions.Entry) bool {
 	if r.Session.Tool != "claude" {
-		r = Report{Session: r.Session, Now: r.Now}
 		r.Session.ClaudeID = ""
+		r.Transcript, r.Tail, r.Subagents, r.Turn, r.Tool, r.Screen = "", nil, nil, false, "", ""
 	}
 	s := r.Session
 	changed := false

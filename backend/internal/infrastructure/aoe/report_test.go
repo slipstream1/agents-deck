@@ -579,33 +579,44 @@ func TestOtherToolsGetStatusOnly(t *testing.T) {
 // Escape may be sent again after a read that began 4 s after the last one
 // and says how the agent is.
 func TestStoppedUntilALaterRead(t *testing.T) {
-	for _, c := range []struct {
-		status string
-		began  time.Duration
-		still  bool
-	}{
-		{"Running", -time.Second, true}, {"Running", 3999 * time.Millisecond, true}, {"Running", 4 * time.Second, false},
-		{"Waiting", 3 * time.Second, true}, {"Waiting", 5 * time.Second, false}, {"Idle", 3 * time.Second, true},
-		{"Unknown", 5 * time.Second, true},
-	} {
-		e := entry(model.Running)
-		e.AoeStopped = t0
-		Report{Session: session(c.status), Screen: question, Began: after(c.began), Now: after(10 * time.Second)}.Apply(e)
-		if still := !e.AoeStopped.IsZero(); still != c.still {
-			t.Errorf("%s, begun %s after: still stopped %v", c.status, c.began, still)
+	for _, tool := range []string{"claude", "codex"} {
+		for _, c := range []struct {
+			status string
+			began  time.Duration
+			still  bool
+		}{
+			{"Running", -time.Second, true}, {"Running", 3999 * time.Millisecond, true}, {"Running", 4 * time.Second, false},
+			{"Waiting", 3 * time.Second, true}, {"Waiting", 5 * time.Second, false}, {"Idle", 3 * time.Second, true},
+			{"Unknown", 5 * time.Second, true},
+		} {
+			e := entry(model.Running)
+			e.AoeStopped = t0
+			s := session(c.status)
+			s.Tool = tool
+			Report{Session: s, Screen: question, Began: after(c.began), Now: after(10 * time.Second)}.Apply(e)
+			if still := !e.AoeStopped.IsZero(); still != c.still {
+				t.Errorf("%s, %s, begun %s after: still stopped %v", tool, c.status, c.began, still)
+			}
 		}
 	}
 }
 
-// A read under way when Escape was sent shows a question that is gone.
+// A read under way when Escape was sent shows a question that is gone. One
+// begun later counts, for another tool once the hold is over: its screen
+// isn't read, so nothing tells its questions apart.
 func TestQuestionReadBeforeEscape(t *testing.T) {
-	e := entry(model.Idle)
-	e.AoeStopped, e.AoeHeld = t0, t0
-	r := Report{Session: session("Waiting"), Screen: question, Began: after(-time.Second), Now: after(time.Second)}
-	if r.Apply(e); e.A.Status != model.Idle || e.A.Waiting != nil {
-		t.Errorf("%s %+v", e.A.Status, e.A.Waiting)
-	}
-	if r.Began = after(time.Second); !r.Apply(e) || e.A.Status != model.Waiting {
-		t.Errorf("a question asked after it: %s", e.A.Status)
+	for tool, asksAgain := range map[string]time.Duration{"claude": time.Second, "codex": 7 * time.Second} {
+		e := entry(model.Idle)
+		e.AoeStopped, e.AoeHeld = t0, t0
+		s := session("Waiting")
+		s.Tool = tool
+		r := Report{Session: s, Screen: question, Began: after(-time.Second), Now: after(7 * time.Second)}
+		if r.Apply(e); e.A.Status != model.Idle || e.A.Waiting != nil {
+			t.Errorf("%s: %s %+v", tool, e.A.Status, e.A.Waiting)
+		}
+		r.Began, r.Now = after(asksAgain), after(asksAgain)
+		if !r.Apply(e) || e.A.Status != model.Waiting {
+			t.Errorf("%s, a question asked after it: %s", tool, e.A.Status)
+		}
 	}
 }

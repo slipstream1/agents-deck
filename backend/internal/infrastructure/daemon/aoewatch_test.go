@@ -675,6 +675,33 @@ func TestAoeTwoInterruptsSendOneEscape(t *testing.T) {
 	}
 }
 
+// The same for a tool whose screen and transcript aren't read.
+func TestAoeInterruptAnotherTool(t *testing.T) {
+	d, f := aoeDeck(t)
+	list := func(status string) aoe.List {
+		s := aoeSession(status)
+		s.Tool = "codex"
+		return aoeList(s)
+	}
+	d.syncAoe(time.Now(), list("Waiting"))
+	if err := d.Interrupt(aoeID); err != nil {
+		t.Fatal(err)
+	}
+	d.syncAoe(time.Now(), list("Waiting"))
+	if e := aoeAgent(t, d); e.A.Status != model.Idle {
+		t.Errorf("late: %s", e.A.Status)
+	}
+	justInterrupted(t, d, "a double tap")
+	d.syncAoe(time.Now().Add(5*time.Second), list("Running"))
+	d.syncAoe(time.Now().Add(7*time.Second), list("Waiting"))
+	if e := aoeAgent(t, d); e.A.Status != model.Waiting {
+		t.Errorf("asks again: %s", e.A.Status)
+	}
+	if err := d.Interrupt(aoeID); err != nil || len(f.sent) != 2 {
+		t.Errorf("%v, sent %q", err, f.sent)
+	}
+}
+
 func TestAoeInterruptTimesOut(t *testing.T) {
 	d, f := aoeDeck(t)
 	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
