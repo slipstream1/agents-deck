@@ -256,11 +256,21 @@ static void gtWrite8(uint16_t reg, uint8_t v) {
   i2cWrite(gt911, d, 3);
 }
 
+// The GT911 answers only some time after power-on, later than boardBegin(): look until it does.
+static bool findTouch() {
+  static uint32_t lastLook = 0;
+  if (millis() - lastLook < 250) return false;
+  lastLook = millis();
+  gt911 = i2cPresent(ADDR_GT911) ? ADDR_GT911 : i2cPresent(ADDR_GT911_ALT) ? ADDR_GT911_ALT : 0;
+  if (gt911) PANEL_LOG("4848s040: gt911 0x%02X at %u ms", gt911, (unsigned)millis());
+  return gt911 != 0;
+}
+
 static bool touch(int& x, int& y) {
   static bool lastDown = false;
   static int lastX = 0, lastY = 0;
   static uint32_t lastPoll = 0;
-  if (!gt911) return false;
+  if (!gt911 && !findTouch()) return false;
   if (millis() - lastPoll < 15) { x = lastX; y = lastY; return lastDown; }   // ~60 Hz is plenty
   lastPoll = millis();
   uint8_t status = 0;
@@ -290,8 +300,6 @@ static bool boardBegin() {
   if (!scan::begin()) return false;
   i2cRecover();
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
-  gt911 = i2cPresent(ADDR_GT911) ? ADDR_GT911 : i2cPresent(ADDR_GT911_ALT) ? ADDR_GT911_ALT : 0;
-  PANEL_LOG("4848s040: gt911 0x%02X", gt911);
   return true;
 }
 
