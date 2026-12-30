@@ -745,8 +745,8 @@ func (d *Daemon) interrupt(id string) error {
 		return apperrors.ErrAgentNotFound
 	}
 	if t, h, ok := d.appOf(e); ok {
-		if e.A.App == "aoe" && !agent.EscapeStops(e.A.Status) {
-			return apperrors.With(apperrors.ErrConflict, "the agent isn't working or asking: there is nothing to interrupt")
+		if e.A.App == "aoe" {
+			return d.aoeInterrupt(t, h, e)
 		}
 		return t.Send(h, "", terminal.Escape)
 	}

@@ -146,8 +146,10 @@ func (d *Daemon) answerInApp(t terminal.App, h terminal.Handle, id, promptID, ke
 	}
 	d.Store.Update(id, func(x *sessions.Entry) bool {
 		if inAoe {
-			if x.A.Waiting == nil || x.A.Waiting.ID != promptID {
-				return false // the watcher has read what came next already
+			// The watcher may have read the screen since the key landed: with no
+			// question on it that is still this answer, else it is the next one.
+			if x.A.Waiting == nil || x.A.Waiting.ID != promptID && x.AoeAsked != "" {
+				return false
 			}
 			x.AoeHeld = time.Now()
 		}

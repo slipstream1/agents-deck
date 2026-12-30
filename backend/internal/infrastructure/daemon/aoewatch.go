@@ -15,6 +15,7 @@ import (
 	"github.com/brushknight/agents-deck/backend/internal/application/apperrors"
 	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/sessions"
 	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/terminal"
+	"github.com/brushknight/agents-deck/backend/internal/domain/agent"
 	"github.com/brushknight/agents-deck/backend/internal/domain/model"
 	"github.com/brushknight/agents-deck/backend/internal/infrastructure/aoe"
 	"github.com/brushknight/agents-deck/backend/internal/infrastructure/claude"
@@ -76,18 +77,19 @@ func (d *Daemon) WatchAoe(ctx context.Context) {
 
 // pollAoe is one read of aoe.
 func (d *Daemon) pollAoe(ctx context.Context) error {
+	began := time.Now()
 	list, err := d.aoeClient().Live(ctx)
 	if ctx.Err() != nil {
 		return nil // the deck stops, which says nothing of aoe
 	}
 	if err != nil {
 		if d.aoe.misses++; d.aoe.misses == aoeMisses {
-			d.syncAoe(aoe.List{})
+			d.syncAoe(began, aoe.List{})
 		}
 		return err
 	}
 	d.aoe.misses = 0
-	d.syncAoe(list)
+	d.syncAoe(began, list)
 	return nil
 }
 
@@ -111,8 +113,8 @@ func (d *Daemon) aoeSessions() ([]aoe.Session, error) {
 }
 
 // syncAoe puts aoe's live sessions on the board, and takes off the ones that
-// are gone.
-func (d *Daemon) syncAoe(list aoe.List) {
+// are gone. The read of list began at began.
+func (d *Daemon) syncAoe(began time.Time, list aoe.List) {
 	want := map[string]aoe.Session{}
 	for _, s := range list.Sessions {
 		if s.Status != "Stopped" {
@@ -130,6 +132,7 @@ func (d *Daemon) syncAoe(list aoe.List) {
 	for id, s := range want {
 		cur, ok := d.Store.Get(id)
 		r := d.readAoe(s, cur)
+		r.Began = began
 		if !ok {
 			e := &sessions.Entry{External: true, Session: sessions.Aoe(s.Tmux)}
 			e.A = model.Agent{ID: id, Tool: s.Tool, External: true, App: "aoe", Status: model.Idle,
@@ -138,9 +141,18 @@ func (d *Daemon) syncAoe(list aoe.List) {
 			if st, err := os.Stat(r.Transcript); err == nil { // idle since its transcript was last written, not since the deck (re)started
 				since = st.ModTime()
 			}
-			d.Store.AddSince(e, since)
+			d.aoeAdd(e, since)
 		}
 		d.Store.Update(id, r.Apply)
+	}
+}
+
+// aoeAdd puts an agent on the board, unless you hid it since the pass began.
+func (d *Daemon) aoeAdd(e *sessions.Entry, since time.Time) {
+	d.aoe.mu.Lock() // aoeHide waits, then takes the agent off again
+	defer d.aoe.mu.Unlock()
+	if _, ok := d.aoe.hidden[e.A.ID]; !ok {
+		d.Store.AddSince(e, since)
 	}
 }
 
@@ -208,6 +220,33 @@ func aoeStillAsks(t terminal.Terminal, h terminal.Handle, asked string) error {
 		return apperrors.ErrStalePrompt
 	}
 	return nil
+}
+
+// aoeInterrupt sends Escape once: in a session that has stopped, another one
+// does something else. The caller holds the agent's lock.
+func (d *Daemon) aoeInterrupt(t terminal.Terminal, h terminal.Handle, e sessions.Entry) error {
+	if !e.AoeStopped.IsZero() {
+		return apperrors.With(apperrors.ErrConflict, "the agent was just interrupted: wait a few seconds to see if it stops")
+	}
+	if !agent.EscapeStops(e.A.Status) {
+		return apperrors.With(apperrors.ErrConflict, "the agent isn't working or asking: there is nothing to interrupt")
+	}
+	err := t.Send(h, "", terminal.Escape)
+	for _, refusal := range []error{aoe.ErrNoPane, aoe.ErrCopyMode, aoe.ErrSynchronized, aoe.ErrInputOff} {
+		if errors.Is(err, refusal) {
+			return err // nothing was sent
+		}
+	}
+	d.Store.Update(e.A.ID, func(x *sessions.Entry) bool {
+		x.AoeStopped = time.Now()
+		if err != nil || !agent.EscapeStops(x.A.Status) {
+			return false
+		}
+		x.AoeHeld = x.AoeStopped
+		x.Apply(agent.Done)
+		return true
+	})
+	return err
 }
 
 // aoeHide keeps an aoe agent off the board until its status changes.

@@ -34,6 +34,7 @@ type fakeAoe struct {
 	captureErr error
 	sendErr    error
 	onSend     func() // runs while the keys are on their way
+	onCapture  func()
 	captured   []string
 	backs      []int
 	sent       []string // "<tmux session> <text> <keys>"
@@ -47,6 +48,9 @@ func (f *fakeAoe) Live(ctx context.Context) (aoe.List, error) {
 }
 
 func (f *fakeAoe) Capture(h terminal.Handle, back int) (string, error) {
+	if f.onCapture != nil {
+		f.onCapture()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.captured, f.backs = append(f.captured, h.ID), append(f.backs, back)
@@ -123,7 +127,7 @@ func aoeAgent(t *testing.T, d *Daemon) sessions.Entry {
 // asked puts the session on the deck with its question open.
 func asked(t *testing.T, d *Daemon) *model.Prompt {
 	t.Helper()
-	d.syncAoe(aoeList(aoeSession("Waiting")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
 	p := aoeAgent(t, d).A.Waiting
 	if p == nil || len(p.Options) != 4 {
 		t.Fatalf("no question to answer: %+v", p)
@@ -140,7 +144,7 @@ func TestAoeAgentID(t *testing.T) {
 
 func TestAoeAgentsOnTheDeck(t *testing.T) {
 	d, f := aoeDeck(t)
-	d.syncAoe(aoeList(aoeSession("Running")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
 	e := aoeAgent(t, d)
 	if e.A.Status != model.Running || e.A.App != "aoe" || e.A.Tool != "claude" || e.A.Title != "Fix login" || e.A.Folder != "api" ||
 		!e.External || !e.A.External || e.AoeTmux != aoeTmux || e.SessionID != aoeClaude {
@@ -161,12 +165,12 @@ func TestAoeAgentsOnTheDeck(t *testing.T) {
 		t.Error("prompt rebuilt for the same question")
 	}
 
-	d.syncAoe(aoeList(aoeSession("Stopped")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Stopped")))
 	if ids := onDeck(d); len(ids) != 0 {
 		t.Errorf("a stopped session has a tile: %q", ids)
 	}
-	d.syncAoe(aoeList(aoeSession("Idle")))
-	d.syncAoe(aoeList())
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoeList())
 	if ids := onDeck(d); len(ids) != 0 {
 		t.Errorf("tile stayed after its session: %q", ids)
 	}
@@ -174,10 +178,10 @@ func TestAoeAgentsOnTheDeck(t *testing.T) {
 
 func TestAoeIncompleteListRemovesNothing(t *testing.T) {
 	d, _ := aoeDeck(t)
-	d.syncAoe(aoeList(aoeSession("Idle")))
-	d.syncAoe(aoe.List{Incomplete: true})
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoe.List{Incomplete: true})
 	aoeAgent(t, d)
-	d.syncAoe(aoeList())
+	d.syncAoe(time.Now(), aoeList())
 	if ids := onDeck(d); len(ids) != 0 {
 		t.Errorf("tile stayed: %q", ids)
 	}
@@ -252,18 +256,44 @@ func TestWatchAoe(t *testing.T) {
 
 func TestAoeHiddenUntilItsStatusChanges(t *testing.T) {
 	d, _ := aoeDeck(t)
-	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	if err := d.Dismiss(aoeID); err != nil {
 		t.Fatal(err)
 	}
-	d.syncAoe(aoe.List{Incomplete: true})
-	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoe.List{Incomplete: true})
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	if ids := onDeck(d); len(ids) != 0 {
 		t.Fatalf("hidden agent back: %q", ids)
 	}
-	d.syncAoe(aoeList(aoeSession("Running")))
-	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	aoeAgent(t, d)
+}
+
+// Agents hidden while a pass runs don't come back with it.
+func TestAoeHiddenDuringAPass(t *testing.T) {
+	d, f := aoeDeck(t)
+	var list aoe.List
+	for _, id := range []string{"a", "b", "c", "d"} {
+		s := aoeSession("Waiting")
+		s.ID, s.ClaudeID = id, ""
+		list.Sessions = append(list.Sessions, s)
+	}
+	d.syncAoe(time.Now(), list)
+	var once sync.Once
+	f.onCapture = func() {
+		once.Do(func() { // the first of the pass: the others are still to come
+			for _, id := range onDeck(d) {
+				if err := d.Dismiss(id); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	d.syncAoe(time.Now(), list)
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Errorf("back on the deck: %q", ids)
+	}
 }
 
 // liveClaude makes Claude Code's own list name the session, with
@@ -290,11 +320,11 @@ func TestAoeSessionIsShownOnce(t *testing.T) {
 	s := aoeSession("Idle")
 	s.ClaudeID = ""
 	d.syncLive()
-	d.syncAoe(aoeList(s)) // aoe doesn't know the Claude session yet
+	d.syncAoe(time.Now(), aoeList(s)) // aoe doesn't know the Claude session yet
 	if ids := onDeck(d); len(ids) != 2 {
 		t.Fatalf("on the deck: %q", ids)
 	}
-	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	d.syncLive()
 	if ids := onDeck(d); !reflect.DeepEqual(ids, []string{aoeID}) {
 		t.Errorf("on the deck: %q", ids)
@@ -344,10 +374,10 @@ const (
 func TestAoeReadsTheTranscript(t *testing.T) {
 	d, _ := aoeDeck(t)
 	list := aoeList(aoeSession("Idle"))
-	d.syncAoe(list) // nothing written yet
+	d.syncAoe(time.Now(), list) // nothing written yet
 	path := aoeTranscript(t, aoeTurn)
-	d.syncAoe(list)
-	d.syncAoe(list)
+	d.syncAoe(time.Now(), list)
+	d.syncAoe(time.Now(), list)
 	e := aoeAgent(t, d)
 	if e.Transcript != path || e.A.Tokens.Input != 20 || e.A.Status != model.Running || e.A.Activity == nil || e.A.Activity.Tool != "Grep" ||
 		e.A.Title != "Fix login" {
@@ -361,7 +391,7 @@ func TestAoeIdleSinceItsTranscriptWasWritten(t *testing.T) {
 	if err := os.Chtimes(aoeTranscript(t, aoeTurnOver), at, at); err != nil {
 		t.Fatal(err)
 	}
-	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	if e := aoeAgent(t, d); !e.A.StatusSince.Equal(at) {
 		t.Errorf("idle since %v, not %v", e.A.StatusSince, at)
 	}
@@ -378,7 +408,7 @@ func TestAoeStatusOnly(t *testing.T) {
 		aoeTranscript(t, aoeTurn)
 		s := aoeSession("Idle")
 		change(&s)
-		d.syncAoe(aoeList(s))
+		d.syncAoe(time.Now(), aoeList(s))
 		if e := aoeAgent(t, d); e.Transcript != "" || e.A.Status != model.Idle || e.A.Tool != s.Tool {
 			t.Errorf("%s: %q %s %s", name, e.Transcript, e.A.Status, e.A.Tool)
 		}
@@ -407,7 +437,7 @@ func TestAoeAnswer(t *testing.T) {
 		t.Errorf("sent %q, back %v", f.sent, f.backs)
 	}
 	// aoe and the screen are a moment behind: it isn't asked again.
-	d.syncAoe(aoeList(aoeSession("Waiting")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
 	if e := aoeAgent(t, d); e.A.Status != model.Running || e.A.Waiting != nil || e.AoeHeld.IsZero() {
 		t.Errorf("answered: %+v, held %v", e.A, e.AoeHeld)
 	}
@@ -475,6 +505,9 @@ func TestAoeTwoAnswersTypeOnce(t *testing.T) {
 		}()
 	}
 	first, second := <-errs, <-errs
+	if first != nil { // the one that typed may report last
+		first, second = second, first
+	}
 	if first != nil || !errors.Is(second, apperrors.ErrStalePrompt) {
 		t.Errorf("%v, %v", first, second)
 	}
@@ -490,7 +523,7 @@ func TestAoeAnswerTimesOut(t *testing.T) {
 	if err := d.Answer(aoeID, p.ID, "1"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("%v", err)
 	}
-	d.syncAoe(aoeList(aoeSession("Waiting")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
 	if e := aoeAgent(t, d); len(f.sent) != 1 || e.A.Waiting == nil || e.A.Waiting.ID != p.ID || !e.AoeHeld.IsZero() {
 		t.Fatalf("sent %q; %+v", f.sent, e.A)
 	}
@@ -508,7 +541,7 @@ func TestAoeNextQuestionWhileAnswering(t *testing.T) {
 	p := asked(t, d)
 	f.onSend = func() {
 		f.screen = strings.Replace(questionScreen, "red or blue", "tea or coffee", 1)
-		d.syncAoe(aoeList(aoeSession("Waiting")))
+		d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
 	}
 	if err := d.Answer(aoeID, p.ID, "1"); err != nil {
 		t.Fatal(err)
@@ -518,12 +551,48 @@ func TestAoeNextQuestionWhileAnswering(t *testing.T) {
 	}
 }
 
+// The watcher reads the screen after the key landed and before the answer is
+// noted, while aoe still says waiting: that is no new question.
+func TestAoeAnsweredScreenReadWhileAnswering(t *testing.T) {
+	d, f := aoeDeck(t)
+	p := asked(t, d)
+	f.onSend = func() {
+		f.screen = "⏺ Red it is.\n"
+		d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
+	}
+	if err := d.Answer(aoeID, p.ID, "1"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if e := aoeAgent(t, d); e.A.Status != model.Running || e.A.Waiting != nil || e.AoeHeld.IsZero() {
+			t.Errorf("%+v", e.A)
+		}
+		d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
+	}
+}
+
+// A next question too long to show has no options either, and stays.
+func TestAoeNextQuestionTooLongWhileAnswering(t *testing.T) {
+	d, f := aoeDeck(t)
+	p := asked(t, d)
+	f.onSend = func() {
+		f.screen = strings.Replace(questionScreen, "red or blue", strings.Repeat("x\n", 1500), 1)
+		d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
+	}
+	if err := d.Answer(aoeID, p.ID, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if e := aoeAgent(t, d); e.A.Waiting == nil || !strings.Contains(e.A.Waiting.Title, "too long") {
+		t.Errorf("%+v", e.A)
+	}
+}
+
 func TestAoeRenamedWithAQuestionOpen(t *testing.T) {
 	d, f := aoeDeck(t)
 	p := asked(t, d)
 	s := aoeSession("Waiting")
 	s.Title, s.Tmux = "Fix logout", "aoe_Fix_logout_0a1b2c3d"
-	d.syncAoe(aoeList(s))
+	d.syncAoe(time.Now(), aoeList(s))
 	e := aoeAgent(t, d)
 	if len(onDeck(d)) != 1 || e.A.Title != "Fix logout" || e.A.Waiting == nil || e.A.Waiting.ID != p.ID {
 		t.Fatalf("renamed: %+v", e.A)
@@ -537,7 +606,7 @@ func TestAoeQuestionForm(t *testing.T) {
 	const form = "────────────────────\n←  ☒ Color  ☐ Toppings  ✔ Submit  →\n\nWhich toppings?\n\n❯ 1. [ ] Cheese\n  2. [✔] Ham\n  3. [ ] Type something\n     Submit\n  4. Chat about this\n"
 	d, f := aoeDeck(t)
 	f.screen = form
-	d.syncAoe(aoeList(aoeSession("Waiting")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
 	p := aoeAgent(t, d).A.Waiting
 	if p == nil || len(p.Options) != 3 {
 		t.Fatalf("form: %+v", p)
@@ -555,10 +624,14 @@ func TestAoeQuestionForm(t *testing.T) {
 
 func TestAoeInterrupt(t *testing.T) {
 	d, f := aoeDeck(t)
-	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	for _, status := range []model.Status{model.Running, model.Waiting, model.Idle, model.Error, model.Starting, model.Exited} {
 		f.sent = nil
-		d.Store.Update(aoeID, func(e *sessions.Entry) bool { e.SetStatus(status); return true })
+		d.Store.Update(aoeID, func(e *sessions.Entry) bool {
+			e.SetStatus(status)
+			e.AoeStopped = time.Time{}
+			return true
+		})
 		err := d.Interrupt(aoeID)
 		if status == model.Running || status == model.Waiting {
 			if err != nil || !reflect.DeepEqual(f.sent, []string{aoeTmux + "  Escape"}) {
@@ -566,6 +639,91 @@ func TestAoeInterrupt(t *testing.T) {
 			}
 		} else if !errors.Is(err, apperrors.ErrConflict) || len(f.sent) != 0 {
 			t.Errorf("%s: %v, sent %q", status, err, f.sent)
+		}
+	}
+}
+
+// justInterrupted taps interrupt once more, which must be refused.
+func justInterrupted(t *testing.T, d *Daemon, when string) {
+	t.Helper()
+	if err := d.Interrupt(aoeID); !errors.Is(err, apperrors.ErrConflict) || !strings.Contains(err.Error(), "just interrupted") {
+		t.Errorf("%s: %v", when, err)
+	}
+}
+
+func TestAoeTwoInterruptsSendOneEscape(t *testing.T) {
+	d, f := aoeDeck(t)
+	working := aoeList(aoeSession("Running"))
+	d.syncAoe(time.Now(), working)
+	if err := d.Interrupt(aoeID); err != nil {
+		t.Fatal(err)
+	}
+	if e := aoeAgent(t, d); e.A.Status != model.Idle || e.A.Unseen {
+		t.Errorf("interrupted: %+v", e.A)
+	}
+	justInterrupted(t, d, "a double tap")
+	d.syncAoe(time.Now(), working) // aoe is behind
+	justInterrupted(t, d, "aoe still says working")
+	d.syncAoe(time.Now().Add(3*time.Second), working)
+	justInterrupted(t, d, "a read 3 s later")
+	if len(f.sent) != 1 {
+		t.Fatalf("sent %q", f.sent)
+	}
+	d.syncAoe(time.Now().Add(5*time.Second), working) // it works on: this one is meant
+	if err := d.Interrupt(aoeID); err != nil || !reflect.DeepEqual(f.sent, []string{aoeTmux + "  Escape", aoeTmux + "  Escape"}) {
+		t.Errorf("%v, sent %q", err, f.sent)
+	}
+}
+
+func TestAoeInterruptTimesOut(t *testing.T) {
+	d, f := aoeDeck(t)
+	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
+	f.sendErr = context.DeadlineExceeded
+	if err := d.Interrupt(aoeID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if e := aoeAgent(t, d); e.A.Status != model.Running {
+		t.Errorf("counts as stopped: %s", e.A.Status)
+	}
+	f.sendErr = nil
+	justInterrupted(t, d, "after a timeout")
+	f.listErr = aoe.ErrNotRunning
+	_ = d.pollAoe(context.Background())
+	justInterrupted(t, d, "after a failed read")
+	if len(f.sent) != 1 {
+		t.Errorf("sent %q", f.sent)
+	}
+}
+
+func TestAoeInterruptRefusedCanBeTriedAgain(t *testing.T) {
+	for _, refusal := range []error{aoe.ErrNoPane, aoe.ErrCopyMode, aoe.ErrSynchronized, aoe.ErrInputOff} {
+		d, f := aoeDeck(t)
+		p := asked(t, d)
+		f.sendErr = refusal
+		if err := d.Interrupt(aoeID); !errors.Is(err, refusal) {
+			t.Errorf("%v: %v", refusal, err)
+		}
+		if e := aoeAgent(t, d); e.A.Waiting == nil || e.A.Waiting.ID != p.ID || !e.AoeHeld.IsZero() {
+			t.Errorf("%v: counts as interrupted: %+v", refusal, e.A)
+		}
+		f.sendErr = nil
+		if err := d.Interrupt(aoeID); err != nil {
+			t.Errorf("%v, again: %v", refusal, err)
+		}
+	}
+}
+
+func TestAoeInterruptedQuestionStaysAway(t *testing.T) {
+	for name, screen := range map[string]string{"the question": questionScreen, "no question": "⏺ Interrupted\n"} {
+		d, f := aoeDeck(t)
+		asked(t, d)
+		if err := d.Interrupt(aoeID); err != nil {
+			t.Fatal(err)
+		}
+		f.screen = screen
+		d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
+		if e := aoeAgent(t, d); e.A.Status != model.Idle || e.A.Waiting != nil {
+			t.Errorf("late, with %s on screen: %+v", name, e.A)
 		}
 	}
 }
@@ -585,7 +743,7 @@ func TestInterruptOfAnIdleAgentInAnotherApp(t *testing.T) {
 func TestAoeTakesNoPrompt(t *testing.T) {
 	fastPrompts(t)
 	d, f := aoeDeck(t)
-	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	for _, status := range []model.Status{model.Idle, model.Running, model.Waiting, model.Exited} {
 		d.Store.Update(aoeID, func(e *sessions.Entry) bool { e.SetStatus(status); return true })
 		for how, send := range map[string]func() error{
@@ -610,7 +768,7 @@ func TestAoeTakesNoPrompt(t *testing.T) {
 
 func TestAoeHasNoWindowToOpen(t *testing.T) {
 	d, _ := aoeDeck(t)
-	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	if err := d.Focus(aoeID); !errors.Is(err, aoe.ErrNoWindow) {
 		t.Errorf("focus: %v", err)
 	}

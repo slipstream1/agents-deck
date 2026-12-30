@@ -21,6 +21,10 @@ import (
 // it counts as asked again.
 const answerSettles = 6 * time.Second
 
+// escapeSettles is how long after Escape a read must begin to say whether
+// the agent stopped.
+const escapeSettles = 4 * time.Second
+
 const (
 	maxShown = 2000 // characters of a question shown with options to answer it
 	maxTitle = 200  // …and of the line that is its title, as claude cuts it
@@ -187,6 +191,7 @@ type Report struct {
 	Turn       bool             // the main thread is in a turn (from the transcript)
 	Tool       string           // the tool call it is in (from the transcript)
 	Screen     string           // the pane's text ("" if not read)
+	Began      time.Time        // when the deck started to read all this
 	Now        time.Time
 }
 
@@ -244,6 +249,9 @@ func (r Report) Apply(e *sessions.Entry) bool {
 	default:
 		return changed
 	}
+	if !e.AoeStopped.IsZero() && r.Began.Sub(e.AoeStopped) >= escapeSettles {
+		e.AoeStopped = time.Time{}
+	}
 	return claude.FollowSubagents(e) || changed
 }
 
@@ -285,8 +293,11 @@ func idle(e *sessions.Entry) bool {
 }
 
 // waiting shows the question on screen, once: it keeps its prompt while it
-// is the same, and isn't shown again while an answer to it settles.
+// is the same, and isn't shown again while an answer or Escape settles.
 func (r Report) waiting(e *sessions.Entry) bool {
+	if r.Began.Before(e.AoeStopped) {
+		return false // Escape may have closed the question since
+	}
 	d := readDialog(r.Screen)
 	asked := d.fingerprint()
 	if !e.AoeHeld.IsZero() && r.Now.Sub(e.AoeHeld) <= answerSettles {

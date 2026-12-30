@@ -52,7 +52,10 @@ type CmuxSession struct {
 type AoeSession struct {
 	AoeTmux  string    `json:"-"` // its tmux session, on the default server
 	AoeAsked string    `json:"-"` // fingerprint of the question last shown
-	AoeHeld  time.Time `json:"-"` // when an answer was sent to it; zero: none is pending
+	AoeHeld  time.Time `json:"-"` // when an answer was sent to it, or Escape; zero: none is pending
+	// AoeStopped is when Escape was last sent, or may have been: no other is
+	// sent while it is set. The deck's interrupt sets it; aoe.Report clears it.
+	AoeStopped time.Time `json:"-"`
 }
 
 // TranscriptTail is how far the deck has read the agent's transcript,
