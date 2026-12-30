@@ -178,3 +178,36 @@ func TestAoeLiveDialogOnARealScreen(t *testing.T) {
 		})
 	}
 }
+
+// A form as Claude Code 2.1.358 draws it, answered page by page with one key
+// each.
+func TestAoeAnswersADrawnForm(t *testing.T) {
+	d, f := aoeDeck(t)
+	page := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("..", "aoe", "testdata", name+".txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
+	}
+	pages := []string{"form", "form2", "form3"}
+	for i, name := range pages {
+		f.screen = page(name)
+		d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
+		q := aoeAgent(t, d).A.Waiting
+		if q == nil || len(q.Options) != 2 {
+			t.Fatalf("%s: %+v", name, q)
+		}
+		if i == 0 {
+			if err := d.Answer(aoeID, q.ID, "3"); !errors.Is(err, apperrors.ErrBadKey) { // "Type something else"
+				t.Errorf("key 3: %v", err)
+			}
+		}
+		if err := d.Answer(aoeID, q.ID, "1"); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(f.sent) != i+1 || f.sent[i] != aoeTmux+" 1" {
+			t.Fatalf("%s: sent %q", name, f.sent)
+		}
+	}
+}

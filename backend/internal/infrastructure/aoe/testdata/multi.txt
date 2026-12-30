@@ -1,0 +1,64 @@
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+  earlier text
+
+✻ earlier text
+
+❯ earlier text
+
+● earlier text
+  ⎿ earlier text
+
+❯ earlier text
+
+● earlier text
+  ⎿  · earlier text
+     · earlier text
+
+❯ earlier text
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Fruits
+
+  Which fruits?
+  ❯ 1. [ ] Apple
+           Include apple
+    2. [ ] Pear
+           Include pear
+    3. [ ] Plum
+           Include plum
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── some-name ─
+

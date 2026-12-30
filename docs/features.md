@@ -157,6 +157,9 @@ would run as a command if Claude had exited to a shell, or accept a permission t
   which other numbered lines could be taken for the options, or that has anything but its own hint line
   below it (such as a shell prompt, after Claude ended). Boards show only the start of a long command, marked "…": read
   all of it in aoe before you approve it.
+- **Multi-select questions and plans.** A question where you tick several answers, and the approval of a
+  plan, show "needs you" with no options: answer them in aoe. "Type something else"
+  is left out of a question's options: type your own answer in aoe.
 - **Hidden characters.** One that can't be seen or that turns text around is shown as its number, such as
   `<U+202E>`, in questions, options and titles.
 - **tmux server.** The deck looks for aoe's sessions on tmux's default server only. If aoe uses one of

@@ -39,11 +39,20 @@ var (
 	tabRow    = regexp.MustCompile(`^\s*←?\s*[☐☒].*✔\s*Submit`)
 	indent    = regexp.MustCompile(`^[\s│|❯›]*`)
 	clock     = regexp.MustCompile(`^\d{1,2}:\d\d(:\d\d)?$`)
+	// The rule under a dialog can hold the session's name.
+	closeRule = regexp.MustCompile(`^[─━]{8,}( \S(.*\S)? [─━]+)?\s*$`)
+	dashRule  = regexp.MustCompile(`^╌{8,}\s*$`) // round a command, a file or a plan
+	tickRow   = regexp.MustCompile(`^[\s│|]*(?:[❯›>]\s*)?\d[.)]\s+\[[^\]]?\](\s|$)`)
+	askTabs   = regexp.MustCompile(`^Ask\s.*\sSubmit$`)
+	// hint is "<key> to <words>": the key may be a chord ("ctrl+x r") or two ("↑/↓").
+	hint = regexp.MustCompile(`^((` + key + `)(/(` + key + `))*|(tab/)?arrow keys) to( [a-z][a-z-]*){1,7}$`)
 )
 
 // Screen is a pane's text as one read found it: what scrolled off, and what
 // is on the visible screen.
 type Screen struct{ History, Visible string }
+
+const key = `((ctrl|shift|alt|option|cmd)\+)*(esc|enter|tab|space|backspace|[↑↓←→]|[a-z])|((ctrl|shift|alt|option|cmd)\+)+[a-z] [a-z]`
 
 // Fingerprint identifies the question on screen with its options, "" when
 // there is none. It is the same wherever the highlight is.
@@ -63,27 +72,69 @@ type row struct {
 	selected             bool // it has the highlight, or looks so
 }
 
-// hints are the parts of the line Claude Code draws under a dialog, in lower
-// case.
-var hints = map[string]bool{
-	"esc to cancel": true, "tab to amend": true, "ctrl+e to explain": true, "enter to select": true, "enter to confirm": true,
-	"↑/↓ to navigate": true, "tab/arrow keys to navigate": true, "n to add notes": true, "tab to switch questions": true,
-}
-
-// footer: lines are blank, or a dialog's hints and nothing else. A narrow
-// screen breaks them over lines.
-func footer(lines []string) bool {
-	text := strings.ToLower(strings.Join(strings.Fields(strings.Join(lines, " ")), " "))
-	if text == "" {
-		return true
+// footer: lines are the hints Claude Code draws under a dialog, and nothing
+// else. A screen as narrow as width breaks them over lines.
+func footer(lines []string, width int) bool {
+	for i, l := range lines[1:] {
+		word, _, _ := strings.Cut(strings.TrimSpace(l), " ")
+		if utf8.RuneCountInString(lines[i]+" "+word) < width-4 {
+			return false // it had room on the line above
+		}
 	}
-	parts := strings.Split(text, " · ")
+	text := strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+	parts := strings.Split(strings.ToLower(text), " · ")
 	for _, p := range parts {
-		if !hints[p] && !clock.MatchString(p) {
+		// A key only ticks a row of a list to toggle.
+		if !clock.MatchString(p) && !hint.MatchString(p) || strings.HasSuffix(p, " to toggle") {
 			return false
 		}
 	}
 	return slices.Contains(parts, "esc to cancel")
+}
+
+// ends: lines, all there is below a dialog's options, hold at most its
+// footer and the rule that closes it.
+func ends(lines []string, width int) bool {
+	var text []string
+	at := -1 // of the first line of text
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if len(text) > 0 && closeRule.MatchString(l) {
+			return strings.TrimSpace(strings.Join(lines[i+1:], "")) == "" && footer(text, width)
+		}
+		if at < 0 {
+			at = i
+		}
+		if i != at+len(text) {
+			return false // a blank line inside
+		}
+		text = append(text, l)
+	}
+	return len(text) == 0 || footer(text, width)
+}
+
+// opens: the rule at line i starts a dialog. Under a plan there is one more,
+// between it and the question; from there on nobody would see the plan. The
+// conversation above a dialog has text in the first column, and a dialog has
+// none.
+func opens(all []string, i int) bool {
+	inside := false
+	for i--; i >= 0; i-- {
+		l := all[i]
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if dashRule.MatchString(l) || closeRule.MatchString(l) {
+			return false
+		}
+		if strings.TrimLeft(l, " \t\u00a0") == l {
+			return true
+		}
+		inside = true
+	}
+	return !inside
 }
 
 // readDialog finds the dialog with the options claude.ParseOptions finds, if
@@ -136,15 +187,21 @@ func readDialog(s Screen) dialog {
 			break
 		}
 	}
-	if !footer(all[end:]) {
-		return dialog{}
-	}
 	top := options[0].line
 	for top > 0 && !topRule.MatchString(all[top-1]) {
 		top--
 	}
 	if top == 0 {
 		return dialog{} // its start is above the text: nobody can see what they'd approve
+	}
+	if !opens(all, top-1) || !ends(all[end:], utf8.RuneCountInString(strings.TrimSpace(all[top-1]))) {
+		return dialog{}
+	}
+	tabs := slices.ContainsFunc(all[top:options[0].line], tabRow.MatchString)
+	for _, o := range options {
+		if tickRow.MatchString(all[o.line]) && !tabs {
+			return dialog{} // a key ticks it and answers nothing
+		}
 	}
 	selected := 0
 	for _, o := range rows {
@@ -204,6 +261,9 @@ func (d dialog) prompt(e *sessions.Entry, tool string) *model.Prompt {
 		if text = text[1:]; len(text) > 1 { // else the title is all of it
 			detail = strings.Join(text, "\n")
 		}
+	} else if len(text) > 1 && askTabs.MatchString(text[0]) && submits(d.lines[d.rows[0]]) {
+		head = append(head, "Submit these answers?")
+		detail = strings.Join(text[1:], "\n")
 	} else if n := len(text) - 1; n >= 0 {
 		head = append(head, text[n])
 		if utf8.RuneCountInString(text[n]) <= maxTitle {
@@ -214,6 +274,9 @@ func (d dialog) prompt(e *sessions.Entry, tool string) *model.Prompt {
 	screen := append(head, d.lines[d.rows[0]:]...)
 	p := claude.ScreenPrompt(e, tool, strings.Join(screen, "\n"), "aoe")
 	p.Detail = detail
+	if n := len(p.Options) - 1; n > 0 && strings.EqualFold(p.Options[n].Label, "type something else") {
+		p.Options = p.Options[:n] // it opens a box to type in
+	}
 	keys := map[string]bool{}
 	size := utf8.RuneCountInString(p.Title) + utf8.RuneCountInString(detail)
 	for i := range p.Options {
@@ -237,6 +300,9 @@ func (d dialog) prompt(e *sessions.Entry, tool string) *model.Prompt {
 	return p
 }
 
+// submits: the option on line l sends a form's answers.
+func submits(l string) bool { return strings.HasSuffix(strings.TrimSpace(l), "1. Submit answers") }
+
 // under is the text below the first line of option i.
 func (d dialog) under(i int) []string {
 	end := len(d.lines)
@@ -250,7 +316,7 @@ func (d dialog) under(i int) []string {
 func shown(lines []string) []string {
 	var out []string
 	for _, l := range lines {
-		if topRule.MatchString(l) {
+		if topRule.MatchString(l) || dashRule.MatchString(l) {
 			continue
 		}
 		if t := strings.Trim(l, " \t\r│"); t != "" {

@@ -859,21 +859,34 @@ func TestBelowADialog(t *testing.T) {
 		"Enter to select · Tab/Arrow keys to navigate · Esc to cancel":                                 true,
 		"Enter to select · ↑/↓ to navigate · n to add notes · Tab to switch questions · Esc to cancel": true,
 		" Enter to confirm · Esc to cancel":                                                            true,
-		"Enter to select · ↑/↓ to\nnavigate · Esc to cancel":                                           true, // a narrow screen
-		"$ ":                                 false,
-		" Esc to cancel\n$ ":                 false,
-		" Esc to cancel\n\n\nuser@host:~$":   false,
-		" Esc to cancel\n10:41:07":           false,
-		" Esc to cancel · Tab to amend work": false,
-		"10:41:07":                           false,
-		" Tab to amend":                      false,
-		" Esc to cancel\n Esc to interrupt":  false,
-		" Esc to cancel\n" + rule + "\n❯ \n": false,
-		" Esc to cancel\n✶ Herding… (53s)":   false,
-		"The hint reads: Esc to cancel":      false,
+		"$ ":                                                                                           false,
+		" Esc to cancel\n$ ":                                                                           false,
+		" Esc to cancel\n\n\nuser@host:~$":                                                             false,
+		" Esc to cancel\n10:41:07":                                                                     false,
+		" Esc to cancel · Tab to amend\nwork":                                                          false,
+		"10:41:07":                                                                                     false,
+		" Tab to amend":                                                                                false,
+		" Esc to cancel\n Esc to interrupt":                                                            false,
+		" Esc to cancel\n" + rule + "\n❯ \n":                                                           false,
+		" Esc to cancel\n✶ Herding… (53s)":                                                             false,
+		"The hint reads: Esc to cancel":                                                                false,
 	} {
 		if got := fingerprint(bare+below) != ""; got != live {
 			t.Errorf("%q: live %v", below, got)
 		}
+	}
+}
+
+// A narrow screen breaks the hints over lines; the dialog's rule is as wide
+// as the screen.
+func TestHintsOverLines(t *testing.T) {
+	bare, _, _ := strings.Cut(permission, " Esc to cancel")
+	narrow := strings.Replace(bare, rule, strings.Repeat("─", 30), 1)
+	const hints = "Enter to select · ↑/↓ to\nnavigate · Esc to cancel"
+	if fingerprint(narrow+hints) == "" {
+		t.Error("not live on a narrow screen")
+	}
+	if fingerprint(bare+hints) != "" {
+		t.Error("live, with a break the screen didn't need")
 	}
 }
