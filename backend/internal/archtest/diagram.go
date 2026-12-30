@@ -46,10 +46,10 @@ var groups = []group{
 	{"linkpb", "the generated Deck Link protobuf code", linkpb},
 	{"decklink", "boards over USB serial, Bluetooth and Wi-Fi", []string{"internal/infrastructure/decklink"}},
 	{"telegram", "the Telegram bridge", []string{"internal/infrastructure/telegram"}},
-	{"harnesses", "tmux, the terminal, Claude Code, Codex, Orca, herdr, cmux, iTerm2, the watchers", []string{
+	{"harnesses", "tmux, the terminal, Claude Code, Codex, Orca, herdr, cmux, iTerm2, aoe, the watchers", []string{
 		"internal/infrastructure/tmux", "internal/infrastructure/tmuxtest", "internal/infrastructure/term",
 		"internal/infrastructure/claude", "internal/infrastructure/codex", "internal/infrastructure/orca",
-		"internal/infrastructure/herdr", "internal/infrastructure/cmux", "internal/infrastructure/iterm2",
+		"internal/infrastructure/herdr", "internal/infrastructure/cmux", "internal/infrastructure/iterm2", "internal/infrastructure/aoe",
 		"internal/infrastructure/daemon",
 	}},
 	{"boards and releases", "serial ports, flashing, Bluetooth, firmware, updates", []string{
