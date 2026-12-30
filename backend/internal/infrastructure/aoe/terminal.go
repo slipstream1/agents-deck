@@ -12,6 +12,10 @@ var (
 	ErrNoPane = errors.New("this aoe session has no live pane")
 	// ErrCopyMode: keys would go to tmux, not to the agent.
 	ErrCopyMode = errors.New("the pane is in tmux copy mode: leave it, then try again")
+	// ErrSynchronized: tmux would type into the window's other panes too.
+	ErrSynchronized = errors.New("this window types into all its panes (synchronize-panes): turn that off, or answer it in aoe")
+	// ErrInputOff: tmux would drop the keys and report success.
+	ErrInputOff = errors.New("the pane's input is turned off: turn it on, or answer it in aoe")
 	// ErrNoWindow: aoe's sessions run detached.
 	ErrNoWindow = errors.New("this session has no window to show: open it in aoe")
 )
@@ -32,18 +36,18 @@ var pressable = map[terminal.Key]bool{
 	terminal.Up: true, terminal.Down: true,
 }
 
-func (t Adapter) pane(h terminal.Handle) (string, bool, error) {
+func (t Adapter) pane(h terminal.Handle) (id string, refusal, err error) {
 	if err := h.For("aoe"); err != nil {
-		return "", false, err
+		return "", nil, err
 	}
 	return firstPane(t.Server, h.ID)
 }
 
 // typeable is the pane to type into.
 func (t Adapter) typeable(h terminal.Handle) (string, error) {
-	id, inMode, err := t.pane(h)
-	if err == nil && inMode {
-		err = ErrCopyMode
+	id, refusal, err := t.pane(h)
+	if err == nil {
+		err = refusal
 	}
 	return id, err
 }
@@ -83,7 +87,7 @@ func (t Adapter) Send(h terminal.Handle, text string, keys ...terminal.Key) erro
 		return err
 	}
 	if text != "" {
-		if _, err := run(t.Server, "send-keys", "-t", id, "-l", text); err != nil {
+		if _, err := run(t.Server, "send-keys", "-t", id, "-l", "--", text); err != nil {
 			return describe(err)
 		}
 	}

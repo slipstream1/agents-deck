@@ -1,6 +1,7 @@
 package aoe
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -151,6 +152,60 @@ func TestCopyModeTypesNothing(t *testing.T) {
 	}
 }
 
+// With synchronize-panes on, tmux would type into the other panes as well.
+func TestSynchronizedPanesTypeNothing(t *testing.T) {
+	server := ownServer(t)
+	keys := startShell(t, server, agent, "the agent")
+	other, otherKeys := shell(t, "split")
+	tm(t, server, append([]string{"split-window", "-d", "-t", "=" + agent + ":"}, other...)...)
+	waitFor(t, func() bool { return exists(otherKeys) })
+	tm(t, server, "set-option", "-w", "-t", "="+agent+":", "synchronize-panes", "on")
+	a := Adapter{Server: server}
+	if err := a.Send(handle(agent), "x", terminal.Enter); !errors.Is(err, ErrSynchronized) {
+		t.Errorf("send: %v", err)
+	}
+	if err := a.Paste(handle(agent), "x"); !errors.Is(err, ErrSynchronized) {
+		t.Errorf("paste: %v", err)
+	}
+	if s, err := a.Capture(handle(agent), 0); err != nil || s != "the agent" {
+		t.Errorf("capture: %q, %v", s, err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if s := read(keys) + read(otherKeys); s != "" {
+		t.Errorf("typed %q", s)
+	}
+}
+
+// tmux drops keys for a pane with its input off, and says it sent them.
+func TestInputOffTypesNothing(t *testing.T) {
+	server := ownServer(t)
+	keys := startShell(t, server, agent, "the agent")
+	tm(t, server, "select-pane", "-d", "-t", "="+agent+":")
+	a := Adapter{Server: server}
+	if err := a.Send(handle(agent), "x", terminal.Enter); !errors.Is(err, ErrInputOff) {
+		t.Errorf("send: %v", err)
+	}
+	if err := a.Paste(handle(agent), "x"); !errors.Is(err, ErrInputOff) {
+		t.Errorf("paste: %v", err)
+	}
+	if s, err := a.Capture(handle(agent), 0); err != nil || s != "the agent" {
+		t.Errorf("capture: %q, %v", s, err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if s := read(keys); s != "" {
+		t.Errorf("typed %q", s)
+	}
+}
+
+func TestTextThatLooksLikeAFlag(t *testing.T) {
+	server := ownServer(t)
+	keys := startShell(t, server, agent, "the agent")
+	if err := (Adapter{Server: server}).Send(handle(agent), "-x"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return read(keys) == "-x" })
+}
+
 // A dead pane is refused, also with a live one beside it.
 func TestDeadPane(t *testing.T) {
 	server := ownServer(t)
@@ -196,23 +251,24 @@ func TestKeysItCannotPress(t *testing.T) {
 
 // What a tmux that misbehaves gets: each command once, and an error.
 func TestTmuxThatFails(t *testing.T) {
-	const pane = "echo '0 0 %7 0 0'"
+	const pane = "echo '0 0 %7 0 0 0 0'"
 	for name, c := range map[string]struct {
 		list, then string
 		paste      bool
+		hangs      string   // the command that never answers
 		want       []string // the commands run
 	}{
 		"says nothing":        {list: ":", want: []string{"list-panes"}},
-		"says something odd":  {list: pane + "; echo '0 1 7 0 0'", want: []string{"list-panes"}},
-		"names no pane id":    {list: "echo '0 0 agent 0 0'", want: []string{"list-panes"}},
-		"never lists":         {list: "exec sleep 5", want: []string{"list-panes"}},
-		"never answers send":  {list: pane, then: "exec sleep 5", want: []string{"list-panes", "send-keys"}},
-		"refuses the send":    {list: pane, then: "exit 1", want: []string{"list-panes", "send-keys"}},
-		"never answers paste": {list: pane, then: "if [ $3 = paste-buffer ]; then exec sleep 5; fi", paste: true, want: []string{"list-panes", "set-buffer", "paste-buffer", "delete-buffer"}},
+		"says something odd":  {list: pane + "; echo '0 1 7 0 0 0 0'", want: []string{"list-panes"}},
+		"names no pane id":    {list: "echo '0 0 agent 0 0 0 0'", want: []string{"list-panes"}},
+		"never lists":         {list: "exec sleep 5", hangs: "list-panes", want: []string{"list-panes"}},
+		"never answers send":  {list: pane, then: "exec sleep 5", hangs: "send-keys", want: []string{"list-panes", "send-keys"}},
+		"refuses the send":    {list: "sleep 1; " + pane, then: "exit 1", want: []string{"list-panes", "send-keys"}},
+		"never answers paste": {list: pane, then: "if [ $3 = paste-buffer ]; then exec sleep 5; fi", paste: true, hangs: "paste-buffer", want: []string{"list-panes", "set-buffer", "paste-buffer", "delete-buffer"}},
 		"refuses the set":     {list: pane, then: "exit 1", paste: true, want: []string{"list-panes", "set-buffer"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			calls := fakeTmux(t, c.list, c.then)
+			calls := fakeTmux(t, c.list, c.then, c.hangs)
 			a := Adapter{Server: []string{"-S", "unused"}}
 			var err error
 			if c.paste {
@@ -220,8 +276,8 @@ func TestTmuxThatFails(t *testing.T) {
 			} else {
 				err = a.Send(handle(agent), "x", terminal.Enter)
 			}
-			if err == nil {
-				t.Error("no error")
+			if err == nil || errors.Is(err, context.DeadlineExceeded) != (c.hangs != "") {
+				t.Errorf("error: %v", err)
 			}
 			got := strings.Fields(read(calls))
 			if fmt.Sprint(got) != fmt.Sprint(c.want) {
@@ -234,7 +290,7 @@ func TestTmuxThatFails(t *testing.T) {
 // A $TMUX the deck was started with must not stand in for the default server.
 func TestTmuxEnvironmentIsNotPassedOn(t *testing.T) {
 	t.Setenv("TMUX", "/elsewhere,1,0")
-	fakeTmux(t, `echo "[$TMUX]" >&2; exit 2`, "")
+	fakeTmux(t, `echo "[$TMUX]" >&2; exit 2`, "", "")
 	_, err := run([]string{"-S", "unused"}, "list-panes")
 	if err == nil || describe(err).Error() != "[]" {
 		t.Errorf("tmux saw TMUX: %v", err)
@@ -320,8 +376,10 @@ func startShell(t *testing.T, server []string, name string, lines ...string) str
 }
 
 // fakeTmux stands in for tmux: list runs for list-panes, then for any other
-// command. It returns the file the commands' names are written to.
-func fakeTmux(t *testing.T, list, then string) string {
+// command. Only the command hangs gets a short time limit, so a busy machine
+// can't time out the others. It returns the file the commands' names are
+// written to.
+func fakeTmux(t *testing.T, list, then, hangs string) string {
 	t.Helper()
 	dir := t.TempDir()
 	calls, bin := filepath.Join(dir, "calls"), filepath.Join(dir, "tmux")
@@ -330,7 +388,12 @@ func fakeTmux(t *testing.T, list, then string) string {
 		t.Fatal(err)
 	}
 	oldBin, oldTimeout := tmux.Bin, timeout
-	tmux.Bin, timeout = bin, 500*time.Millisecond
+	tmux.Bin, timeout = bin, func(command string) time.Duration {
+		if command == hangs {
+			return time.Second
+		}
+		return 30 * time.Second
+	}
 	t.Cleanup(func() { tmux.Bin, timeout = oldBin, oldTimeout })
 	return calls
 }

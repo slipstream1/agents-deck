@@ -15,14 +15,15 @@ import (
 	"github.com/brushknight/agents-deck/backend/internal/infrastructure/tmux"
 )
 
-var timeout = 5 * time.Second
+// timeout is how long a tmux command may take; a test shortens it for one that hangs.
+var timeout = func(command string) time.Duration { return 5 * time.Second }
 
 // run runs tmux on the server its flags name; none: the user's default one.
 func run(server []string, args ...string) (string, error) {
 	if len(server) == 0 {
 		testguard.Refuse("the user's default tmux server")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout(args[0]))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tmux.Bin, append(append([]string{}, server...), args...)...)
 	// A $TMUX the deck was started with would stand in for the default server.
@@ -43,31 +44,31 @@ func describe(err error) error {
 	return err
 }
 
-// window index, pane index, pane id, pane_in_mode, pane_dead
-var paneLine = regexp.MustCompile(`^(\d+) (\d+) (%\d+) (\d+) ([01])$`)
+// window index, pane index, pane id, pane_in_mode, pane_dead, pane_synchronized, pane_input_off
+var paneLine = regexp.MustCompile(`^(\d+) (\d+) (%\d+) (\d+) ([01]) ([01]) ([01])$`)
 
 // firstPane is the first pane of the first window of the session called name:
-// its id, and whether it is in a mode (copy mode and the like).
-func firstPane(server []string, name string) (id string, inMode bool, err error) {
+// its id, and why nothing may be typed into it (nil: it may).
+func firstPane(server []string, name string) (id string, refusal, err error) {
 	if !tmuxName.MatchString(name) {
-		return "", false, ErrNoPane
+		return "", nil, ErrNoPane
 	}
 	// The colon matters: without it tmux matches the name by prefix.
 	out, err := run(server, "list-panes", "-s", "-t", "="+name+":",
-		"-F", "#{window_index} #{pane_index} #{pane_id} #{pane_in_mode} #{pane_dead}")
+		"-F", "#{window_index} #{pane_index} #{pane_id} #{pane_in_mode} #{pane_dead} #{pane_synchronized} #{pane_input_off}")
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() > 0 {
-		return "", false, ErrNoPane // tmux answered: no such session, or no server
+		return "", nil, ErrNoPane // tmux answered: no such session, or no server
 	}
 	if err != nil {
-		return "", false, err
+		return "", nil, err
 	}
 	var first []string
 	var window, index int
 	for _, l := range strings.Split(out, "\n") {
 		m := paneLine.FindStringSubmatch(l)
 		if m == nil {
-			return "", false, ErrNoPane
+			return "", nil, ErrNoPane
 		}
 		w, _ := strconv.Atoi(m[1])
 		p, _ := strconv.Atoi(m[2])
@@ -76,7 +77,15 @@ func firstPane(server []string, name string) (id string, inMode bool, err error)
 		}
 	}
 	if first[5] != "0" {
-		return "", false, ErrNoPane
+		return "", nil, ErrNoPane
 	}
-	return first[3], first[4] != "0", nil
+	switch {
+	case first[4] != "0":
+		refusal = ErrCopyMode
+	case first[6] != "0":
+		refusal = ErrSynchronized
+	case first[7] != "0":
+		refusal = ErrInputOff
+	}
+	return first[3], refusal, nil
 }
