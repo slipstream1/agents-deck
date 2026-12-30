@@ -15,7 +15,7 @@ type Form struct {
 	Answered  []bool         `json:"answered"` // the question has an answer (from the deck or the terminal)
 	Typed     time.Time      `json:"-"`        // when the deck last typed into it
 
-	// Read off the screen (an agent in Orca, herdr or cmux, whose hooks the
+	// Read off the screen (an agent in Orca, herdr, cmux or aoe, whose hooks the
 	// deck doesn't get): only the tab on screen is known, and Next is the key
 	// of its "next" option (a pick-any tab), typed as Tab.
 	Screen bool   `json:"screen,omitempty"`

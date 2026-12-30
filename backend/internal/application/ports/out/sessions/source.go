@@ -11,8 +11,8 @@ type Source interface {
 }
 
 // Report is what a Source read for one agent. The apps that run agents
-// themselves (Orca, herdr, cmux) and the hand-started sessions the deck
-// watches report through it too (orca.Report, herdr.Report, cmux.Report,
+// themselves (Orca, herdr, cmux, aoe) and the hand-started sessions the deck
+// watches report through it too (orca.Report, herdr.Report, cmux.Report, aoe.Report,
 // claude.LiveReport): what their watcher read of the app, folded in under
 // the store's lock.
 type Report interface {

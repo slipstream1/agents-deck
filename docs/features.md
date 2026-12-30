@@ -120,6 +120,46 @@ daemon uses the socket methods `surface.read_text`, `surface.send_text`, `surfac
 `surface.focus` and `system.identify`. Codex sessions in cmux aren't mirrored yet. `config.json`:
 `"cmux": false` turns it off.
 
+### Agent of Empires
+
+Sessions you run in [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) (aoe) show
+up on the deck by themselves while aoe's daemon runs (opening `aoe` starts it), one tile each, under its
+aoe title. Archived, trashed and stopped sessions aren't shown, and neither are structured sessions, which
+have no terminal.
+
+Their status is aoe's: working, waiting for you, idle or error. A Claude session also shows as working
+while its transcript has a turn going, even if aoe says idle, and its tokens, context, cost and account
+come from that transcript. A sandboxed session's transcript is out of the deck's reach, so it has no
+tokens, context or cost. Other tools show their title and status; you can interrupt them, and you answer
+them in aoe.
+
+When a Claude session is waiting, the deck reads the dialog off its screen: the question and its options,
+which you answer from the deck. Just before typing the answer it reads the screen again, and types nothing
+if the dialog has changed. It also refuses when the pane is gone, is in tmux copy mode, has its input
+turned off or types into all its panes (`synchronize-panes`).
+
+**interrupt** presses Esc, and only while the agent is working or waiting. After one Esc the deck refuses
+another until aoe, a few seconds later, still says the agent is working or waiting, because a second Esc
+in a stopped session does something else.
+
+You can't send a prompt to an aoe session from the deck: type it in aoe. A prompt ends with Enter, which
+would run as a command if Claude had exited to a shell, or accept a permission that had just come up.
+
+- **Long questions.** A tile says "needs you" with no options, and you answer in aoe, when the question
+  and its options are over 2000 characters, when the top of the dialog is more than 200 lines above the
+  screen, or when the screen can't be read. Boards show only the start of a long command, marked "…": read
+  all of it in aoe before you approve it.
+- **tmux server.** The deck looks for aoe's sessions on tmux's default server only. If aoe uses one of
+  its own (`tmux.socket_name`, `AOE_TMUX_SOCKET`), the tiles show but you answer and interrupt in aoe.
+- **open in aoe** can't bring up a window, because aoe's sessions run detached: it tells you to open the
+  session in aoe.
+
+**hide** takes the agent off the deck until its status changes. If aoe's daemon stops, its tiles leave
+after a few seconds, and its Claude sessions can be added like any
+[started elsewhere](#claude-sessions-started-elsewhere). The daemon reads aoe with one call on its Unix
+socket (`GET /api/sessions?state=live`, every 2 seconds) and reads and types through tmux; it never starts
+aoe or changes its settings. `config.json`: `"aoe": false` turns it off.
+
 ## Claude sessions started elsewhere
 
 Claude Code sessions you start by hand in any terminal (plain `claude`) can join the deck too. Tap a free cell (in the browser, a free spot's **Or add a Claude session**, or `agentctl live` / `agentctl add <session>`) to see them and add one; it lands in that cell.
@@ -140,7 +180,7 @@ when its turn ends (`send_prompt` with `mode: queue`; `list_queue`, `cancel_queu
 question, interrupt a turn, and start a new agent in a folder with a first prompt (`start_agent`). Make a token in Settings,
 Agents, MCP (or `agentctl mcp token create <name>`), then add it over HTTP (`POST /mcp` on
 `127.0.0.1`) or stdio (`agentctl mcp`). Prompts reach agents the deck started and agents in herdr,
-cmux and Orca; sessions started by hand in another terminal stay read-only. Every call is checked
+cmux and Orca; agents in aoe and sessions started by hand in another terminal take none. Every call is checked
 against the token's scope and audited under its name. [mcp.md](mcp.md) has the tools and the
 security model.
 
@@ -245,7 +285,7 @@ While the Mac is busy:
   programs or its own processes.
 
   Only agents whose terminal the deck knows can be slowed: the ones it started, and Claude sessions
-  started by hand in a terminal. Agents in the Codex app, Orca, herdr and cmux, and background Claude
+  started by hand in a terminal. Agents in the Codex app, Orca, herdr, cmux and aoe, and background Claude
   sessions, are not slowed for now.
 
 Change it in Settings, Agents, When the Mac is busy: watch the CPU or not, the limit (60 to 95%), how

@@ -58,7 +58,7 @@ Every agent hatches from an egg and grows on the tokens it already uses. Pets ne
 The app brings everything with it: the service (`agentctl`, which watches your agents and boards even
 when the app is closed) and the app on top of it, at the same version. It starts the service when you
 log in. A critter appears in the menu bar (the system tray on Linux); click it and the deck opens.
-Agents you already run in Claude Code, Codex, Orca, herdr or cmux show up on it right away. The gear
+Agents you already run in Claude Code, Codex, Orca, herdr, cmux or aoe show up on it right away. The gear
 under the deck opens **Settings**.
 
 On Windows, for now, the installer brings only the service and `agentctl`: **agents deck** in the
@@ -325,13 +325,15 @@ is in [docs/features.md](docs/features.md).
 ## Works with your harness
 
 agents deck is a status board, not a harness. If you already run your agents in one of these, there's
-nothing to set up: the deck finds them and lets you answer, interrupt and jump to them from any screen.
+nothing to set up: the deck finds them and lets you answer, interrupt and, except in aoe, jump to them
+from any screen.
 
 | Runs your agents | What the deck shows |
 |---|---|
 | [Orca](https://github.com/stablyai/orca) | agents in Orca's worktrees, while Orca is open |
 | [herdr](https://herdr.dev) | agents in herdr's panes, in every herdr session that's running |
 | [cmux](https://cmux.com) | Claude agents in cmux's terminals, while cmux is open (answering needs one cmux setting, see [features](docs/features.md#cmux)) |
+| [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) (aoe) | aoe's sessions, while its daemon runs: answer Claude's questions and interrupt, but no prompts or jump to the terminal (see [features](docs/features.md#agent-of-empires)) |
 | Codex app and Codex CLI | threads from the last 6 hours, read-only |
 | agentctl (built in) | agents it starts with `agentctl new`, each in a tmux session with a status header |
 | Claude Code on its own | sessions you started by hand in any terminal, once you add them (`agentctl live`, `agentctl add`) |
@@ -454,6 +456,7 @@ flowchart LR
     O["Orca"]
     H["herdr"]
     M["cmux"]
+    E["aoe"]
     L["Claude Code<br/>in any terminal"]
     X["Codex app and CLI"]
   end
@@ -469,6 +472,7 @@ flowchart LR
   O <-->|"orca CLI"| D
   H <-->|"herdr socket"| D
   M <-->|"cmux socket, hook file"| D
+  E <-->|"aoe socket, tmux"| D
   L -->|"transcripts (agentctl add)"| D
   X -->|"~/.codex, read-only"| D
   D <-->|"/v1 + SSE · 127.0.0.1"| W
@@ -484,8 +488,8 @@ service. Agents started with `agentctl new` run in their own tmux server (`tmux 
 with its own hook settings, so your global `~/.claude/settings.json` is never touched. Hooks report
 prompts, tool calls, permission requests, compaction and stops; Claude's transcripts
 (`~/.claude/projects/*.jsonl`) give tokens, context, model and title. Answers are typed into the
-agent's tmux session, or sent through the harness that runs it (Orca, herdr, cmux); Codex is only
-read. The web UI, the menu bar app and the panel speak one small JSON API
+agent's tmux session, or sent through the harness that runs it (Orca, herdr, cmux; for aoe, into its tmux session); Codex
+is only read. The web UI, the menu bar app and the panel speak one small JSON API
 ([docs/protocol.md](docs/protocol.md)); boards speak [Deck Link](docs/link/protocol.md), a compact
 protobuf version of it.
 

@@ -85,7 +85,7 @@ interrupt to stop it first".
 
 | tool | scope | arguments | what it does |
 |---|---|---|---|
-| `list_agents` | view | `project` (a project's name, any case, or its id: only its agents) | every agent, compact: `id`, `title`, `folder`, `tool`, `runsIn` (`deck`, `herdr`, `cmux`, `orca`, or read-only elsewhere), `status`, how long in it, what it is doing, its last prompt and last answer, the question it waits on (`promptId`, option keys and labels), `contextPct`, working `subagents`, `queued` (prompts waiting for its turn to end), `acceptsPrompts`, `project` (the name of its project: the one its folder is in, unless set with `set_project`; omitted for none), `rank` (0 to 100) and `links` (the agents it is linked with: `below`, `same` and `above`, by their rank against its own; omitted for none) |
+| `list_agents` | view | `project` (a project's name, any case, or its id: only its agents) | every agent, compact: `id`, `title`, `folder`, `tool`, `runsIn` (`deck`, `herdr`, `cmux`, `orca`, `aoe`, or read-only elsewhere), `status`, how long in it, what it is doing, its last prompt and last answer, the question it waits on (`promptId`, option keys and labels), `contextPct`, working `subagents`, `queued` (prompts waiting for its turn to end), `acceptsPrompts`, `project` (the name of its project: the one its folder is in, unless set with `set_project`; omitted for none), `rank` (0 to 100) and `links` (the agents it is linked with: `below`, `same` and `above`, by their rank against its own; omitted for none) |
 | `get_agent` | view | `agent_id` | one agent in full: the whole question, subagents, `queued`, model, branch, folder, tokens, cost, turns |
 | `send_prompt` | act | `agent_id`, `text`, `mode` (`queue`, `type`, `now` or `interrupt`; default `queue`), `queue_position` (`back` or `front`; default `back`), `interrupt` (the same as `mode: interrupt`, for older clients) | types the text into the agent's session and presses Enter (`POST /v1/agents/{id}/prompt`), now or once its turn ends: see [Queue a prompt](#queue-a-prompt-for-a-busy-agent). While the computer is busy and the CPU guard holds work that can wait, `mode: queue` queues it even for an idle agent, and the answer says so (`"held": "the CPU guard: …"`, with a note on how it is let go). Answers `sent: …`, or, when queued, `{"status": "queued", "queue_id", "position", …}` |
 | `list_queue` | view | `agent_id` | the prompts queued for the agent, next first: `queue_id`, `position`, `text`, `by` (who queued it), `queuedAt` |
@@ -129,6 +129,8 @@ is what the call says, so the token's scope is what really limits a call.
   deck's own tmux. The text goes in as one paste (bracketed when the program asks for it, as Claude
   Code and Codex do), so newlines stay part of the prompt, then Enter.
 - **Agents in herdr, cmux or Orca**: through that app's own interface, as answers already do.
+- **Not agents in aoe**: a prompt ends with Enter, which the deck never presses there. Their questions
+  can be answered and their turns interrupted.
 - **Not sessions you started by hand in another terminal**, or Codex app threads. Nothing can type
   into another app's terminal, so these are read-only: you see them and can answer nothing. The tool
   says so; start agents with `start_agent` to give them tasks.

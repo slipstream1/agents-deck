@@ -9,7 +9,7 @@ flowchart TB
 
   subgraph mac["Your computer"]
     deck["agents deck<br/>(agentctl)<br/>knows every agent and what it needs from you"]
-    agents["Coding agents<br/>Claude Code, Codex, in tmux<br/>or Orca, herdr, cmux, iTerm2"]
+    agents["Coding agents<br/>Claude Code, Codex, in tmux<br/>or Orca, herdr, cmux, aoe, iTerm2"]
     browser["Browser<br/>the dashboard on 127.0.0.1"]
     menubar["Menu bar app<br/>(tray on Linux)"]
     mcpclient["An orchestrating agent<br/>uses the deck's MCP tools"]
@@ -42,7 +42,7 @@ flowchart TB
 | who or what | what it does with the deck |
 |---|---|
 | you | start agents, see which one needs you, answer a question, send or queue a prompt, from any surface |
-| coding agents | Claude Code and Codex sessions; the deck starts them in its own tmux server (or finds the ones you started by hand, in tmux or in Orca, herdr, cmux, iTerm2), types prompts and answers into them, and reads their transcripts. Claude Code tells the deck what happens through its hooks and status line |
+| coding agents | Claude Code and Codex sessions; the deck starts them in its own tmux server (or finds the ones you started by hand, in tmux or in Orca, herdr, cmux, aoe, iTerm2), types prompts and answers into them, and reads their transcripts. Claude Code tells the deck what happens through its hooks and status line |
 | browser | the dashboard, served by `agentctl` on `127.0.0.1` only, after a one-time login link from `agentctl web` |
 | menu bar app | the deck in the macOS menu bar or the Linux tray; talks to `agentctl` on the same computer, nothing on the network |
 | orchestrating agent | an agent that drives other agents through MCP (`POST /mcp` on the dashboard, or `agentctl mcp` on the socket), with an MCP token and its scope |

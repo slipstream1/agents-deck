@@ -53,11 +53,12 @@ var tools = []struct{ id, name, cfg string }{
 	{"tmux", "tmux", ""},
 	{"herdr", "herdr", "herdr"},
 	{"cmux", "cmux", "cmux"},
+	{"aoe", "Agent of Empires", "aoe"},
 }
 
 // probe looks for each tool the way the watcher that reads it does
 // (internal/infrastructure/daemon: codexwatch.go, orcawatch.go, herdrwatch.go,
-// cmuxwatch.go, live.go). Tests fill it with temp folders.
+// cmuxwatch.go, aoewatch.go, live.go). Tests fill it with temp folders.
 type probe struct {
 	home      string
 	goos      string
@@ -246,6 +247,23 @@ func (p probe) look(id string, agents int, window float64) (found bool, detail, 
 		case agents == 0:
 			note = "Sessions in cmux missing? In cmux, set Socket Control Mode to Automation."
 		}
+	case "aoe":
+		add(p.short(p.bin("aoe")))
+		dirs := []string{filepath.Join(p.home, ".config", "agent-of-empires"), filepath.Join(p.home, ".agent-of-empires")}
+		if xdg := p.env("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
+			dirs = append(dirs, filepath.Join(xdg, "agent-of-empires"))
+		}
+		for _, d := range dirs {
+			if isDir(d) {
+				add(p.short(d))
+			}
+		}
+		switch {
+		case len(have) == 0:
+			return false, "looked for the aoe command and " + p.short(dirs[0]) + " or " + p.short(dirs[1]), ""
+		case agents == 0:
+			note = "No aoe sessions to show. They show up here while aoe's daemon runs; opening aoe starts it."
+		}
 	}
 	return true, strings.Join(have, " · "), note
 }
@@ -287,7 +305,7 @@ func (a *Admin) agents(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := a.readConfig()
 	if a.ConfigProblem != "" { // the deck started closed: the watchers are off, whatever the file says
-		cfg = map[string]any{"codex": false, "orca": false, "herdr": false, "cmux": false, "closed": true}
+		cfg = map[string]any{"codex": false, "orca": false, "herdr": false, "cmux": false, "aoe": false, "closed": true}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tools": toolRows(newProbe(), cfg, count, a.Demo), "accounts": a.accountRows(byAccount, cost), "colors": hats.Colors})
 }

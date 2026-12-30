@@ -48,7 +48,7 @@ What is in each folder:
 |---|---|
 | `domain` | `access` (scope, surface, caller), `agent`, `prompt`, `queue`, `link`, `links`, `agentmap`, `project`, `machine`, `device`, `chat`, `hats`, `pets`, `limits`, `cpuguard`, `firmware`, `update`, `diagnostics`, `redact`, `pricing`, `traffic`, `header`, `model` (the wire shapes) |
 | `application` | `bus`, `apperrors`, `agentlock`; `ports/in` (commands and queries), `ports/out` (one package per role), `ports/repository`, `ports/controller`; `services/<area>`; `readmodel/deck` and `readmodel/agentmap`; `devices`, `store` and `queue` (the device registry, the agents, the queued prompts) |
-| `infrastructure` | the transports: `httpserver` (with `handlers`, `httpapi`, `local`, `admin`, `web`, `node`, `server`), `mcp`, `decklink`, `telegram`; the harnesses and sessions: `tmux`, `claude`, `codex`, `orca`, `herdr`, `cmux`, `iterm2`, `daemon`; files and the machine: `filestore`, `configfile`, `paths`, `pki`, `proc`, `serial`, `flash`, `ble`, `service`, `autostart`, `clilink`, `update`, `firmware`, `logfile`; the books on disk: `hats`, `pets`, `limits`, `cpuguard`, `accounts`, `boarddesk`; the demo: `memory`, `scripted`, `demo`, `sim` |
+| `infrastructure` | the transports: `httpserver` (with `handlers`, `httpapi`, `local`, `admin`, `web`, `node`, `server`), `mcp`, `decklink`, `telegram`; the harnesses and sessions: `tmux`, `claude`, `codex`, `orca`, `herdr`, `cmux`, `aoe`, `iterm2`, `daemon`; files and the machine: `filestore`, `configfile`, `paths`, `pki`, `proc`, `serial`, `flash`, `ble`, `service`, `autostart`, `clilink`, `update`, `firmware`, `logfile`; the books on disk: `hats`, `pets`, `limits`, `cpuguard`, `accounts`, `boarddesk`; the demo: `memory`, `scripted`, `demo`, `sim` |
 | `app` | one module per area (`agents.go`, `hats.go`, `web.go`, `queue.go`, `link.go`, `admin.go`, `telegram.go`, `maps.go`, `cpu.go`, `devices.go`, `node.go`), their helpers (`bluetooth.go`, `telegram_bridges.go`, `watchdog.go`), `run.go`, and `listeners` |
 
 ### The import rule
@@ -270,7 +270,7 @@ calls between machines. MCP and Deck Link reach it through their own ports, neve
 
 ## Ports and adapters
 
-Files, tmux, the harness apps (Orca, herdr, cmux, iTerm2), the Claude and Codex sessions, the Keychain,
+Files, tmux, the harness apps (Orca, herdr, cmux, aoe, iTerm2), the Claude and Codex sessions, the Keychain,
 the serial ports, the flasher, Bluetooth, releases and the Telegram Bot API sit behind ports. The demo deck
 (`serve --demo`) is the real deck with other adapters: in-memory ones (`infrastructure/memory`), a
 scripted session source (`infrastructure/scripted`) and the demo's boards and releases. It is not a second

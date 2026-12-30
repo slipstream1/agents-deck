@@ -1,7 +1,7 @@
 // Package sessions is the port the harness sources report through: what an
 // agent's session does (started, a turn began, it asks, it ended), read from
 // Claude's hooks and transcripts, Codex's rollout logs, and the apps that run
-// agents (Orca, herdr, cmux). A source keeps an agent's Entry up to
+// agents (Orca, herdr, cmux, aoe). A source keeps an agent's Entry up to
 // date; it never needs the store, which holds the entries and decides what
 // is shown.
 package sessions
@@ -26,7 +26,7 @@ type Entry struct {
 	TitleSet       bool        `json:"titleSet,omitempty"` // the user named it (-t): never auto-renamed
 	Account        string      `json:"account,omitempty"`  // the Claude account the deck started it in ("" = see its transcript)
 	CustomTitle    string      `json:"-"`                  // Claude's custom-title (/rename), from the transcript
-	External       bool        `json:"-"`                  // mirrored from another app (Codex, Orca, herdr, cmux); never persisted
+	External       bool        `json:"-"`                  // mirrored from another app (Codex, Orca, herdr, cmux, aoe); never persisted
 	Background     bool        `json:"-"`                  // shown running only because its subagents work (its main thread is between turns)
 	WaitBackground bool        `json:"-"`                  // the open prompt is a subagent's, asked while the main thread was between turns
 	WaitAgent      string      `json:"-"`                  // …and that subagent's id

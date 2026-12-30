@@ -11,10 +11,10 @@ import (
 	"github.com/brushknight/agents-deck/backend/internal/domain/redact"
 )
 
-// The apps that run Claude Code themselves (Orca, herdr, cmux) say only
+// The apps that run Claude Code themselves (Orca, herdr, cmux, aoe) say only
 // that an agent waits; what it asks is read off its screen with these.
 
-// ScreenPrompt builds what an agent in app (herdr, cmux) is asking from its
+// ScreenPrompt builds what an agent in app (herdr, cmux, aoe) is asking from its
 // screen: the dialog's question and options, and the tool call it waits on
 // when the transcript already has it.
 func ScreenPrompt(e *sessions.Entry, tool, screen, app string) *model.Prompt {

@@ -244,7 +244,7 @@ folder) needs its own tmux server, or it would take over the first deck's agents
 `"tmuxSocket": "<a name>"` in its `config.json` (letters, digits, `.`, `_`, `-`). The default is
 `agentsterm`. If its `config.json` is broken, it won't start, rather than fall back to the
 default server and dashboard port (`AGENTSTERM_TMUX_SOCKET` and `AGENTSTERM_LOCAL_ADDR=127.0.0.1:<port>`
-name its own instead). A second deck never watches or lists other apps' sessions (Orca, cmux, herdr, Codex,
+name its own instead). A second deck never watches or lists other apps' sessions (Orca, cmux, herdr, aoe, Codex,
 Claude sessions started elsewhere), so it can't type into a real one; `agentctl doctor` and its log say
 so.
 

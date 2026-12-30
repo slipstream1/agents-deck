@@ -2465,7 +2465,7 @@ type Agent struct {
 	SubagentCount  uint32                 `protobuf:"varint,30,opt,name=subagent_count,json=subagentCount,proto3" json:"subagent_count,omitempty"` // len(subagents), sent with TILE so a small board can show it
 	StartedAtMs    int64                  `protobuf:"varint,31,opt,name=started_at_ms,json=startedAtMs,proto3" json:"started_at_ms,omitempty"`
 	UpdatedAtMs    int64                  `protobuf:"varint,32,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
-	App            string                 `protobuf:"bytes,33,opt,name=app,proto3" json:"app,omitempty"`                                                  // the app it runs in when not agentctl's: "orca", "herdr", "cmux"
+	App            string                 `protobuf:"bytes,33,opt,name=app,proto3" json:"app,omitempty"`                                                  // the app it runs in when not agentctl's: "orca", "herdr", "cmux", "aoe"
 	Account        *Account               `protobuf:"bytes,34,opt,name=account,proto3" json:"account,omitempty"`                                          // the Claude account it runs in; unset while only one is set up
 	LastActiveMs   int64                  `protobuf:"varint,35,opt,name=last_active_ms,json=lastActiveMs,proto3" json:"last_active_ms,omitempty"`         // its latest message sent or received; 0 = not known yet
 	AttentionSlot  uint32                 `protobuf:"varint,36,opt,name=attention_slot,json=attentionSlot,proto3" json:"attention_slot,omitempty"`        // its spot on the "Needs you" grid, 1..16 (4 x 4, by rows); 0 = not there

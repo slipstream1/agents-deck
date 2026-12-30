@@ -102,7 +102,7 @@ func (d *Doctor) Checks(_ context.Context, _ doctorcheck.DoctorCheckQuery) ([]Ch
 	switch {
 	case e.Separate:
 		add(Check{Name: "at login", Detail: "not checked: AGENTSTERM_HOME is a data folder of its own, and the login item belongs to the main deck"})
-		add(Check{Name: "other apps", Detail: "test deck: not watching other apps (Orca, cmux, herdr, Codex, Claude sessions started elsewhere), so it never reaches a real session"})
+		add(Check{Name: "other apps", Detail: "test deck: not watching other apps (Orca, cmux, herdr, aoe, Codex, Claude sessions started elsewhere), so it never reaches a real session"})
 	case !e.Login.Registered:
 		add(Check{Name: "at login", Level: Warn, Detail: "not set up to start at login", Fix: "agentctl install"})
 	case e.Login.Note != "":

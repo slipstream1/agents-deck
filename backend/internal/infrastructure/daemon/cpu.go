@@ -9,7 +9,7 @@ import (
 // knows, for CPU use by agent (`agentctl cpu --top`): an agent the deck
 // started (its tmux pane; sessions maps tmux session to terminal) and a
 // Claude session started by hand in a terminal. Agents in other apps
-// (Codex, Orca, herdr, cmux) and background Claude sessions have no
+// (Codex, Orca, herdr, cmux, aoe) and background Claude sessions have no
 // terminal the deck knows, so they are left out.
 func AgentTerminals(entries []sessions.Entry, sessions map[string]string) []cpuguard.Terminal {
 	var out []cpuguard.Terminal

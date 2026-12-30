@@ -27,7 +27,7 @@ func Ensure() error { return os.MkdirAll(Data(), 0o700) }
 
 // Separate: this is a test deck, with a data folder of its own
 // ($AGENTSTERM_HOME, other than the default). A test deck never watches or
-// lists other apps' sessions (Orca, cmux, herdr, Codex, Claude started
+// lists other apps' sessions (Orca, cmux, herdr, aoe, Codex, Claude started
 // elsewhere), so it can never type into a real one.
 func Separate() bool {
 	d := os.Getenv("AGENTSTERM_HOME")

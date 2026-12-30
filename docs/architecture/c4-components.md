@@ -54,7 +54,7 @@ flowchart TB
   end
 
   subgraph adapters["infrastructure: driven adapters"]
-    harn["harnesses: tmux, claude, codex,<br/>orca, herdr, cmux, iterm2, daemon (the watchers)"]
+    harn["harnesses: tmux, claude, codex,<br/>orca, herdr, cmux, aoe, iterm2, daemon (the watchers)"]
     files["files: filestore (atomic writes), configfile,<br/>paths, logfile, hats, pets, limits, accounts"]
     machine["this computer: pki (the CA), proc,<br/>service, autostart, clilink"]
     boardsio["boards and releases: serial, flash,<br/>ble, firmware, update"]
@@ -108,7 +108,7 @@ flowchart TB
 | apperrors | `application/apperrors` | the errors a transport can see; HTTP, MCP and Deck Link each map them with one table |
 | ports | `application/ports/out`, `repository`, `controller` | the interfaces the application needs: terminal, audit, notifier, board link, releases, sessions, ... |
 | domain | `internal/domain` | the rules in plain Go: when an agent can take a prompt, the status machine, who may change a link, when the queue delivers; no files, network or clock of its own |
-| harnesses | `tmux`, `claude`, `codex`, `orca`, `herdr`, `cmux`, `iterm2`, `daemon` | start and find sessions, type keys, read transcripts and screens, watch Codex rollouts. Adding one: [harnesses.md](../harnesses.md) |
+| harnesses | `tmux`, `claude`, `codex`, `orca`, `herdr`, `cmux`, `aoe`, `iterm2`, `daemon` | start and find sessions, type keys, read transcripts and screens, watch Codex rollouts. Adding one: [harnesses.md](../harnesses.md) |
 | files | `filestore`, `configfile`, `paths`, ... | every state file is replaced atomically through `filestore`; `config.json` has one writer |
 | this computer | `pki`, `proc`, `service`, `autostart`, `clilink` | the CA and certificates (key in the Keychain), the launchd or systemd service, the terminal command |
 | boards and releases | `serial`, `flash`, `ble`, `firmware`, `update` | serial ports, flashing an ESP32 through its ROM bootloader, the Bluetooth helper, firmware and app updates |

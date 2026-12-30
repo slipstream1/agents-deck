@@ -351,7 +351,7 @@ func sameInts(a, b []int) bool {
 var boxRe = regexp.MustCompile(`^\[(.)\]\s*`)
 
 // ScreenFormPrompt reads the tab of a question form that is on screen, for an
-// agent whose hooks the deck doesn't get (it runs in Orca, herdr or cmux): the
+// agent whose hooks the deck doesn't get (it runs in Orca, herdr, cmux or aoe): the
 // question with its answers (ticked ones selected, plus "next" on a pick-any
 // tab), or the review. Free-text rows are left out. nil when no form is on
 // screen. It sets e.Form so a "next" answer is typed as Tab.

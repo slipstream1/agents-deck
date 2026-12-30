@@ -44,7 +44,9 @@ state time, cmux's hooks, a Codex log read from its start), never later than now
 runs is taken on again after a restart with that time too (`Store.AddSince`), so its "idle since"
 stays what it was. Right after a restart, an Orca or cmux agent that has been waiting or running for a
 long time shows as stuck at once. A running Codex or cmux agent shows "running since" its last write
-(Codex's last update, cmux's last hook report), not since its turn started. An app's time never takes
+(Codex's last update, cmux's last hook report), not since its turn started. aoe gives no times, so its
+changes are stamped when the deck sees them; only an idle aoe agent is taken on with the time its
+transcript was last written. An app's time never takes
 the stamp back before the current one. The deck's own changes are stamped now, and a `statusSince` saved
 ahead of the clock is read back as now (`Store.Load`), so a clock that stepped back can't hold the queue.
 
@@ -56,8 +58,8 @@ An agent gets its first status when its entry is made, not from an event:
   `starting` for anything else (`services/agent/agent_create.go`);
 - a hand over to another account: `starting` (`services/agent/agent_handoff.go`);
 - a session the deck finds already running (a Claude session started by hand, Codex, Orca, herdr,
-  cmux): `idle` (`infrastructure/daemon`: `live.go`, `codexwatch.go`, `orcawatch.go`, `herdrwatch.go`,
-  `cmuxwatch.go`);
+  cmux, aoe): `idle` (`infrastructure/daemon`: `live.go`, `codexwatch.go`, `orcawatch.go`, `herdrwatch.go`,
+  `cmuxwatch.go`, `aoewatch.go`);
 - an agent read back from `agents.json` at start keeps the status it was saved with, until `Adopt`
   checks its tmux session (below). If tmux doesn't answer at start (it hangs, the listing fails),
   `Adopt` changes nothing and the daemon's ticks try it again, doing nothing else, until a listing
@@ -90,10 +92,10 @@ stateDiagram-v2
 | event | raised by (file, function) |
 |---|---|
 | `launched` | `services/agent`: `Lifecycle.Resume` (`agent_lifecycle.go`), a restart (`restart.go`), a hand over (`agent_handoff.go`); `infrastructure/daemon/daemon.go`: an arrow-key menu answered (`agent.AfterAnswer` gives `launched`) or gone from the screen while the agent waits (`scanMenu`) |
-| `working` | Claude hooks (`infrastructure/claude/hooks.go`: a prompt, a tool, a subagent), the transcript (`claude/transcript.go`), Claude's live report and forms (`claude/livereport.go`, `claude/form.go`), subagents (`claude/subagents.go`), Codex (`infrastructure/codex/codex.go`), Orca, herdr and cmux reports (`orca/report.go`, `herdr/report.go`, `cmux/report.go`); an answer that goes on (`agent.AfterAnswer` in `daemon/daemon.go` and `daemon/harness.go`); a start of a tool without hooks, which shows `running` until it exits (`services/agent/agent_create.go`); a restore of a tool without hooks (`services/agent/restore.go`) |
-| `asked` | Claude hooks (a question, a permission), its live report and forms, Codex, Orca, herdr and cmux reports; `daemon/daemon.go` (an arrow-key menu on the screen, `scanMenu`) |
-| `done` | Claude hooks (Stop), the transcript, the live report, forms, subagents; Codex and its watcher (`daemon/codexwatch.go`); Orca, herdr and cmux reports; an answer that declines (`agent.AfterAnswer`) and Esc on a working or asking agent (`agent.EscapeStops`, `daemon/daemon.go`); `daemon/daemon.go` when an agent marked exited still runs in tmux (the deck started while tmux didn't answer; a tmux listing that fails while the deck runs changes no status, however long it lasts); a restore of a shell (`services/agent/restore.go`) |
-| `failed` | the transcript: a turn that stopped on an API error (`claude/transcript.go`) |
+| `working` | Claude hooks (`infrastructure/claude/hooks.go`: a prompt, a tool, a subagent), the transcript (`claude/transcript.go`), Claude's live report and forms (`claude/livereport.go`, `claude/form.go`), subagents (`claude/subagents.go`), Codex (`infrastructure/codex/codex.go`), Orca, herdr, cmux and aoe reports (`orca/report.go`, `herdr/report.go`, `cmux/report.go`, `aoe/report.go`); an answer that goes on (`agent.AfterAnswer` in `daemon/daemon.go` and `daemon/harness.go`); a start of a tool without hooks, which shows `running` until it exits (`services/agent/agent_create.go`); a restore of a tool without hooks (`services/agent/restore.go`) |
+| `asked` | Claude hooks (a question, a permission), its live report and forms, Codex, Orca, herdr, cmux and aoe reports; `daemon/daemon.go` (an arrow-key menu on the screen, `scanMenu`) |
+| `done` | Claude hooks (Stop), the transcript, the live report, forms, subagents; Codex and its watcher (`daemon/codexwatch.go`); Orca, herdr, cmux and aoe reports; an answer that declines (`agent.AfterAnswer`) and Esc on a working or asking agent (`agent.EscapeStops`, `daemon/daemon.go`, `daemon/aoewatch.go`); `daemon/daemon.go` when an agent marked exited still runs in tmux (the deck started while tmux didn't answer; a tmux listing that fails while the deck runs changes no status, however long it lasts); a restore of a shell (`services/agent/restore.go`) |
+| `failed` | the transcript: a turn that stopped on an API error (`claude/transcript.go`); aoe's error status (`aoe/report.go`) |
 | `ended` | Claude's SessionEnd hook (`claude/hooks.go`); `daemon/daemon.go` when an agent's tmux session is gone (when the tmux server is gone with two or more of them, they are marked lost too, also the Claude agents whose SessionEnd hook came first, `MarkLost` in `restore.go`); `Lifecycle.Adopt` at start for every agent whose tmux session is gone (`agent_lifecycle.go`; with the whole tmux server gone it is also marked lost, `MarkLost` in `restore.go`); a resume that failed (`resumeFailed` in `restart.go`) |
 
 The demo deck (`infrastructure/demo`, `infrastructure/scripted`) raises the same events from its script;

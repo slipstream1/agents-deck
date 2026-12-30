@@ -213,6 +213,67 @@ func TestToolsHerdrAndCmux(t *testing.T) {
 	}
 }
 
+// aoe: its command or one of its folders counts, and with nothing of it on
+// the deck the note says when sessions show up.
+func TestToolsAoe(t *testing.T) {
+	row := func(p probe, cfg map[string]any, agents int) Tool {
+		return rowOf(toolRows(p, cfg, map[string]int{"aoe": agents}, false), "aoe")
+	}
+	root := t.TempDir()
+	p := fakeProbe(root)
+	r := row(p, map[string]any{}, 0)
+	if r.Name != "Agent of Empires" || r.Found || r.State != "missing" || r.Note != "" || !strings.Contains(r.Detail, "aoe command") {
+		t.Fatalf("not there: %+v", r)
+	}
+	for _, dir := range []string{filepath.Join(".config", "agent-of-empires"), ".agent-of-empires"} {
+		p := fakeProbe(t.TempDir())
+		mkdir(t, p.home, dir)
+		if r := row(p, map[string]any{}, 0); !r.Found || r.State != "found" || r.Detail != "~"+string(filepath.Separator)+dir {
+			t.Errorf("%s: %+v", dir, r)
+		}
+	}
+	custom := mkdir(t, root, "xdg", "agent-of-empires")
+	p.env = func(k string) string {
+		if k == "XDG_CONFIG_HOME" {
+			return filepath.Dir(custom)
+		}
+		return ""
+	}
+	if r := row(p, map[string]any{}, 0); !r.Found || r.Detail != custom {
+		t.Fatalf("XDG_CONFIG_HOME: %+v", r)
+	}
+	program(t, filepath.Join(root, "bin"), "aoe")
+	if r := row(p, map[string]any{}, 0); r.State != "found" || !strings.Contains(r.Note, "daemon runs") {
+		t.Fatalf("nothing on the deck: %+v", r)
+	}
+	if r := row(p, map[string]any{}, 2); r.State != "connected" || r.Agents != 2 || r.Note != "" {
+		t.Fatalf("connected: %+v", r)
+	}
+	if r := row(p, map[string]any{"aoe": false}, 0); r.On || r.State != "off" || !strings.Contains(r.Note, `"aoe": false`) {
+		t.Fatalf("switched off: %+v", r)
+	}
+}
+
+// With a broken config.json every watcher that has a switch is off.
+func TestToolsBrokenConfig(t *testing.T) {
+	r := newRig(t)
+	r.a.ConfigProblem = "config.json: unexpected end of JSON input"
+	_, out := r.do(t, "GET", "/admin/v1/agents", "")
+	on := map[string]bool{}
+	for _, row := range out["tools"].([]any) {
+		m := row.(map[string]any)
+		on[m["id"].(string)] = m["on"].(bool)
+	}
+	for _, tool := range tools {
+		if got, ok := on[tool.id]; !ok || got != (tool.cfg == "") {
+			t.Errorf("%s: on %v", tool.id, got)
+		}
+	}
+	if _, ok := on["aoe"]; !ok {
+		t.Error("no aoe row")
+	}
+}
+
 // Turned off in config.json wins over everything, and says how.
 func TestToolsTurnedOff(t *testing.T) {
 	root := t.TempDir()
