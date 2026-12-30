@@ -39,6 +39,16 @@ static DeckCommand tap(const BigSpec& S, PanelUi& ui, const Fleet& f, const Rect
 int main() {
   const BigSpec S = specBig480();
 
+  // ---- the open button names the app the agent runs in
+  {
+    Agent a{};
+    assert(!strcmp(big_detail::openLabel(a), "open in terminal"));
+    a.external = true;   // a deck that doesn't say which app: a Codex thread
+    assert(!strcmp(big_detail::openLabel(a), "open in codex"));
+    snprintf(a.app, sizeof a.app, "aoe");
+    assert(!strcmp(big_detail::openLabel(a), "open in aoe"));
+  }
+
   // ---- the scale: the desk panel's numbers times 2/3
   assert(bk(S, 720) == 480 && bk(S, 8) == 5 && bk(S, 68) == 45 && bk(S, 36) == 24);
   assert(fontPx(*S.title) == 20 && fontPx(*S.heading) == 15 && fontPx(*S.body) == 13);

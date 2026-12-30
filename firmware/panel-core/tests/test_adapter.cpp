@@ -124,6 +124,7 @@ int main() {
     in.turns = 27;
     in.unseen = true;
     in.external = true;
+    snprintf(in.app, sizeof in.app, "aoe");
     in.subagent_count = 5;
     for (int i = 0; i < 5; i++) {
       agentsdeck_link_v1_Subagent& sa = in.subagents[in.subagents_count++];
@@ -158,7 +159,7 @@ int main() {
     assert(!strcmp(a.waitDetail, "make test") && !strcmp(a.errMsg, "boom"));
     assert(a.ctxUsed == 410000 && a.ctxWindow == 1000000);
     assert(a.costUsd > 4.11f && a.costUsd < 4.13f && a.turns == 27);
-    assert(a.unseen && a.external && a.subagents == 5);
+    assert(a.unseen && a.external && !strcmp(a.app, "aoe") && a.subagents == 5);
     // The first kMaxSubs subagents, each on one line; the count stays whole.
     assert(a.subCount == kMaxSubs && kMaxSubs == 3);
     assert(!strcmp(a.subs[0].title, "task 0 second line") && !strcmp(a.subs[0].type, "Explore") && !a.subs[0].tool[0]);
