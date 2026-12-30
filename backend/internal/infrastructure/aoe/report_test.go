@@ -87,6 +87,9 @@ const (
 	listAbove   = "⏺ Next steps:\n  1. Build\n  2. Test\n" + rule + "\n Trust this folder?\n ❯ No, exit\n   Yes"
 )
 
+// The end of a dialog whose top is above the captured text.
+var topless = strings.TrimPrefix(approve("make build", "echo done"), "⏺ Bash\n"+rule+"\n Bash command\n   make build\n")
+
 const noDialog = "⏺ Done.\n" + rule + "\n❯ \n" + rule
 
 var t0 = time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
@@ -182,15 +185,13 @@ func TestFingerprintTellsDialogsApart(t *testing.T) {
 		"command, above a line of dashes": {approve("make build", "----------", "done"), approve("make clean", "----------", "done")},
 		"command, above a drawn line":     {approve("make build", rule, "done"), approve("make clean", rule, "done")},
 		"command, a redirection":          {approve("echo a", "> b"), approve("echo a", "  b")},
-		"command, dialog taller than the screen": {strings.TrimPrefix(long("make build"), "⏺ Bash\n"+rule+"\n"),
-			strings.TrimPrefix(long("make clean"), "⏺ Bash\n"+rule+"\n")},
-		"first option":             {question, strings.Replace(question, "1. Red", "1. Pink", 1)},
-		"an option's description":  {question, strings.Replace(question, "natural", "bright", 1)},
-		"last option":              {permission, strings.Replace(permission, "3. No", "3. Never", 1)},
-		"last option, second line": {wrapped("make"), wrapped("rm")},
-		"one option more":          {approve("make"), strings.Replace(approve("make"), "   2. No\n", "   2. No\n   3. Later\n", 1)},
-		"a tick":                   {toppings, strings.Replace(toppings, "[ ] Ham", "[✔] Ham", 1)},
-		"the form's tab":           {toppings, size},
+		"first option":                    {question, strings.Replace(question, "1. Red", "1. Pink", 1)},
+		"an option's description":         {question, strings.Replace(question, "natural", "bright", 1)},
+		"last option":                     {permission, strings.Replace(permission, "3. No", "3. Never", 1)},
+		"last option, second line":        {wrapped("make"), wrapped("rm")},
+		"one option more":                 {approve("make"), strings.Replace(approve("make"), "   2. No\n", "   2. No\n   3. Later\n", 1)},
+		"a tick":                          {toppings, strings.Replace(toppings, "[ ] Ham", "[✔] Ham", 1)},
+		"the form's tab":                  {toppings, size},
 	} {
 		if a, b := Fingerprint(c[0]), Fingerprint(c[1]); a == "" || b == "" || a == b {
 			t.Errorf("%s: %q and %q", name, a, b)
@@ -199,7 +200,7 @@ func TestFingerprintTellsDialogsApart(t *testing.T) {
 }
 
 func TestFingerprintWithoutAQuestion(t *testing.T) {
-	for _, s := range []string{"", noDialog, rule + "\n Trust this folder?\n ❯ No, exit\n   Yes", "1. only one", listInReply, listAbove} {
+	for _, s := range []string{"", noDialog, rule + "\n Trust this folder?\n ❯ No, exit\n   Yes", "1. only one", listInReply, listAbove, topless} {
 		if f := Fingerprint(s); f != "" {
 			t.Errorf("%q: %q", s, f)
 		}
@@ -351,8 +352,8 @@ func TestClaudeSessionLearnedInSteps(t *testing.T) {
 func TestQuestionKeepsItsIDWhileOnScreen(t *testing.T) {
 	for name, c := range map[string]struct{ screen, title, options string }{
 		"permission":    {permission, "do you want to proceed?", "1=yes | 2=yes, and always allow access to /work/api from this project | 3=no"},
-		"question":      {question, "which color do you prefer?", "1=red | 2=green | 3=type something. | 4=chat about this"},
-		"form":          {toppings, "which toppings?", "1=Cheese | 2=Ham | 3=next — on to the next tab"},
+		"question":      {question, "which color do you prefer?", "1=red A warm, vibrant color | 2=green A natural, calming color | 3=type something. | 4=chat about this"},
+		"form":          {toppings, "which toppings?", "1=Cheese Cheese | 2=Ham Ham | 3=next — on to the next tab"},
 		"form's review": {review, "submit these answers?", "1=submit answers | 2=cancel"},
 		"a secret":      {approve("deploy --token=" + "abcdef0123456789"), "do you want to proceed?", "1=yes | 2=no"},
 	} {
@@ -372,12 +373,78 @@ func TestQuestionKeepsItsIDWhileOnScreen(t *testing.T) {
 	}
 }
 
-// Ten lines above the options are all shown.
-func TestQuestionShowsTheWholeCommand(t *testing.T) {
+func TestTheWholeQuestionIsShown(t *testing.T) {
+	var steps []string
+	for i := range 12 {
+		steps = append(steps, fmt.Sprintf("echo %d", i))
+	}
+	for name, c := range map[string]struct{ screen, detail, options string }{
+		"a 13-line command": {approve(append([]string{"make first"}, steps...)...),
+			"Bash command\nmake first\n" + strings.Join(steps, "\n"), "1=yes | 2=no"},
+		"a line of dashes in it": {approve("make first", "----------", "ls |", "cat"),
+			"Bash command\nmake first\n----------\nls |\ncat", "1=yes | 2=no"},
+		"a form's tab row in it": {approve("make first", "echo ☐ Color ✔ Submit", "ls"),
+			"Bash command\nmake first\necho ☐ Color ✔ Submit\nls", "1=yes | 2=no"},
+		"an option on two lines": {strings.Replace(approve("make"), "   2. No\n", "   2. Yes, and don't ask again for\n      make first\n   3. No,\n      stop\n", 1),
+			"Bash command\nmake", "1=yes | 2=yes, and don't ask again for make first | 3=no, stop"},
+		"descriptions": {question, "☐ Color",
+			"1=red A warm, vibrant color | 2=green A natural, calming color | 3=type something. | 4=chat about this"},
+		"a form's question on two lines": {strings.Replace(size, "Which size?\n", "Which size\nfor the pizza?\n", 1),
+			"Which size\nfor the pizza?", "1=Small | 2=Large"},
+		"a list in a form's question": {strings.Replace(size, "Which size?\n", "Which size?\n  1. ten inches\n  2. twelve inches\n", 1),
+			"Which size?\n1. ten inches\n2. twelve inches", "1=Small | 2=Large"},
+		"a form's option on two lines": {strings.Replace(toppings, "         Ham\n", "         and pineapple\n", 1),
+			"", "1=Cheese Cheese | 2=Ham and pineapple | 3=next — on to the next tab"},
+		"a form's review": {strings.Replace(review, "   → Green\n", "   → Green,\n     or blue\n", 1),
+			"Review your answers\n● Which color?\n→ Green,\nor blue\nReady to submit your answers?", "1=submit answers | 2=cancel"},
+	} {
+		e := entry(model.Running)
+		poll(e, "Waiting", c.screen, t0)
+		if p := e.A.Waiting; p.Detail != c.detail || labels(p) != c.options {
+			t.Errorf("%s:\n%q\n%s", name, p.Detail, labels(p))
+		}
+	}
+}
+
+// A title is cut at 200 characters: the question is then in the detail too.
+func TestLongQuestionLineIsShownWhole(t *testing.T) {
+	line := "Go on with " + strings.Repeat("make and ", 25) + "ls?"
 	e := entry(model.Running)
-	poll(e, "Waiting", approve("one", "two", "three", "four", "five", "six", "seven", "eight"), t0)
-	if d := e.A.Waiting.Detail; !strings.HasPrefix(d, "Bash command\none\ntwo") {
+	poll(e, "Waiting", strings.Replace(approve("make"), "Do you want to proceed?", line, 1), t0)
+	if d := e.A.Waiting.Detail; !strings.HasSuffix(d, line) {
 		t.Fatalf("detail %q", d)
+	}
+}
+
+func TestTooLongToShow(t *testing.T) {
+	long := strings.Repeat("echo one more line\n   ", 120)
+	for name, screen := range map[string]string{
+		"command": approve(long),
+		"option":  strings.Replace(approve("make"), "2. No\n", "2. No\n      "+strings.ReplaceAll(long, "   ", "      ")+"\n", 1),
+		"form":    strings.Replace(size, "Which size?\n", "Which size?\n"+long+"\n", 1),
+	} {
+		e := entry(model.Running)
+		r := Report{Session: session("Waiting"), Transcript: e.Transcript, Turn: true, Tool: "Bash", Screen: screen, Now: t0}
+		r.Apply(e)
+		p := e.A.Waiting
+		if p.Kind != "input" || len(p.Options) != 0 || !strings.Contains(p.Title, "too long to show") || p.Context != "answer it in aoe" || claude.ActiveForm(e) != nil {
+			t.Fatalf("%s: %+v", name, p)
+		}
+		if r.Apply(e) || e.A.Waiting.ID != p.ID {
+			t.Fatalf("%s: a second read made a new one", name)
+		}
+	}
+}
+
+func TestFailedReadKeepsTheQuestion(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", permission, t0)
+	id := e.A.Waiting.ID
+	if poll(e, "Waiting", "", t0) || e.A.Waiting.ID != id || len(e.A.Waiting.Options) != 3 || e.AoeAsked != Fingerprint(permission) {
+		t.Fatalf("%+v", e.A.Waiting)
+	}
+	if poll(e, "Waiting", permission, t0) || e.A.Waiting.ID != id {
+		t.Fatalf("read again: %+v", e.A.Waiting)
 	}
 }
 
@@ -476,7 +543,7 @@ func TestAnsweredThenNothingToRead(t *testing.T) {
 }
 
 func TestUnreadableScreen(t *testing.T) {
-	for _, screen := range []string{"", noDialog} {
+	for _, screen := range []string{"", noDialog, topless} {
 		e := entry(model.Running)
 		r := Report{Session: session("Waiting"), Transcript: e.Transcript, Turn: true, Tool: "Bash", Screen: screen, Now: t0}
 		if !r.Apply(e) || e.A.Waiting == nil || e.A.Waiting.Kind != "input" || len(e.A.Waiting.Options) != 0 || e.AoeAsked != "" {

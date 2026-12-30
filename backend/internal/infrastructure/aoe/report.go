@@ -21,41 +21,38 @@ import (
 // it counts as asked again.
 const answerSettles = 6 * time.Second
 
+const (
+	maxShown = 2000 // characters of a question shown with options to answer it
+	maxTitle = 200  // …and of the line that is its title, as claude cuts it
+)
+
 var (
 	// Claude Code draws its rules from the first column and indents what it
 	// quotes, so a line inside a command is never one.
 	topRule   = regexp.MustCompile(`^╭?[─━]{8,}╮?\s*$`)
 	optionRow = regexp.MustCompile(`^([\s│|]*(?:[❯›>]\s*)?)(\d{1,2})[.)]\s+\S`)
 	highlight = regexp.MustCompile(`^([\s│|]*)[❯›]`)
+	tabRow    = regexp.MustCompile(`^\s*←?\s*[☐☒].*✔\s*Submit`)
 	indent    = regexp.MustCompile(`^[\s│|❯›]*`)
 )
 
 // Fingerprint identifies the question on screen with its options, "" when
 // there is none. It is the same wherever the highlight is.
-func Fingerprint(screen string) string { return fingerprint(dialog(screen)) }
+func Fingerprint(screen string) string { return readDialog(screen).fingerprint() }
 
-func fingerprint(lines []string, first int) string {
-	if len(lines) == 0 {
-		return ""
-	}
-	h := sha256.New()
-	for i, l := range lines {
-		if i >= first {
-			l = highlight.ReplaceAllString(l, "$1 ")
-		}
-		h.Write([]byte(strings.TrimRight(l, " \t\r") + "\n"))
-	}
-	return hex.EncodeToString(h.Sum(nil))
+// dialog is the question on screen: its lines from below its top rule to the
+// end of its last option, and which of them its options start on (none: no
+// question).
+type dialog struct {
+	lines []string
+	rows  []int
 }
 
-// dialog is the question on screen, from below its top rule (or from the top
-// of the text, when the rule isn't in it) to the end of its last option, and
-// which of the lines is its first option. The options are the ones
-// claude.ParseOptions finds.
-func dialog(screen string) (lines []string, first int) {
+// readDialog finds the dialog with the options claude.ParseOptions finds.
+func readDialog(screen string) dialog {
 	all := strings.Split(screen, "\n")
-	first, last, column := -1, -1, 0
-	run, n := -1, 0
+	var rows, run []int
+	column := 0
 	for i, l := range all {
 		m := optionRow.FindStringSubmatch(l)
 		if m == nil {
@@ -63,33 +60,120 @@ func dialog(screen string) (lines []string, first int) {
 		}
 		switch k, _ := strconv.Atoi(m[2]); {
 		case k == 1:
-			run, n = i, 1
-		case n > 0 && k == n+1:
-			n++
-			first, last, column = run, i, utf8.RuneCountInString(m[1])
+			run = []int{i}
+		case len(run) > 0 && k == len(run)+1:
+			run = append(run, i)
+			rows, column = run, utf8.RuneCountInString(m[1])
 		}
 	}
-	if first < 0 {
-		return nil, 0
+	if len(rows) == 0 {
+		return dialog{}
 	}
 	// A long last option goes on, indented under its label.
-	for last+1 < len(all) {
-		in := indent.FindString(all[last+1])
-		if in == all[last+1] || utf8.RuneCountInString(in) <= column {
+	end := rows[len(rows)-1] + 1
+	for ; end < len(all); end++ {
+		in := indent.FindString(all[end])
+		if in == all[end] || utf8.RuneCountInString(in) <= column {
 			break
 		}
-		last++
 	}
 	// Below a dialog's options there is no other rule: these are a list in
 	// the output above the dialog, or above the box you type in.
-	if slices.ContainsFunc(all[last+1:], topRule.MatchString) {
-		return nil, 0
+	if slices.ContainsFunc(all[end:], topRule.MatchString) {
+		return dialog{}
 	}
-	top := first
+	top := rows[0]
 	for top > 0 && !topRule.MatchString(all[top-1]) {
 		top--
 	}
-	return all[top : last+1], first - top
+	if top == 0 {
+		return dialog{} // its start is above the text: nobody can see what they'd approve
+	}
+	d := dialog{lines: all[top:end]}
+	for _, i := range rows {
+		d.rows = append(d.rows, i-top)
+	}
+	return d
+}
+
+func (d dialog) fingerprint() string {
+	if len(d.rows) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for i, l := range d.lines {
+		if i >= d.rows[0] {
+			l = highlight.ReplaceAllString(l, "$1 ")
+		}
+		h.Write([]byte(strings.TrimRight(l, " \t\r") + "\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// prompt is the dialog with all its text, which claude.ScreenPrompt leaves
+// parts of out without a sign. One too long to show gets no options.
+func (d dialog) prompt(e *sessions.Entry, tool string) *model.Prompt {
+	if len(d.rows) == 0 {
+		return claude.ScreenPrompt(e, "", "", "aoe") // a tool would bring options nobody saw on screen
+	}
+	text := shown(d.lines[:d.rows[0]])
+	// claude reads the title off head alone, so nothing in a command or a
+	// question is taken for a rule, a form or an option.
+	head := []string{"────────"}
+	detail := ""
+	if len(text) > 1 && tabRow.MatchString(text[0]) {
+		head = append(head, text[:2]...)
+		if text = text[1:]; len(text) > 1 { // else the title is all of it
+			detail = strings.Join(text, "\n")
+		}
+	} else if n := len(text) - 1; n >= 0 {
+		head = append(head, text[n])
+		if utf8.RuneCountInString(text[n]) <= maxTitle {
+			text = text[:n]
+		}
+		detail = strings.Join(text, "\n")
+	}
+	screen := append(head, d.lines[d.rows[0]:]...)
+	p := claude.ScreenPrompt(e, tool, strings.Join(screen, "\n"), "aoe")
+	p.Detail = detail
+	size := utf8.RuneCountInString(p.Title) + utf8.RuneCountInString(detail)
+	for i := range p.Options {
+		o := &p.Options[i]
+		k, _ := strconv.Atoi(o.Key)
+		next := e.Form != nil && e.Form.PromptID == p.ID && e.Form.Next == o.Key // the deck's own option
+		if !next && k >= 1 && k <= len(d.rows) {
+			o.Label = strings.Join(append([]string{o.Label}, d.under(k-1)...), " ")
+		}
+		size += utf8.RuneCountInString(o.Label)
+	}
+	if size > maxShown {
+		e.Form = nil
+		return &model.Prompt{ID: p.ID, Kind: "input", Title: "needs you: too long to show here", Context: "answer it in aoe"}
+	}
+	return p
+}
+
+// under is the text below the first line of option i.
+func (d dialog) under(i int) []string {
+	end := len(d.lines)
+	if i+1 < len(d.rows) {
+		end = d.rows[i+1]
+	}
+	return shown(d.lines[d.rows[i]+1 : end])
+}
+
+// shown is the lines that hold text, without what is drawn around it.
+func shown(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if topRule.MatchString(l) {
+			continue
+		}
+		if t := strings.Trim(l, " \t\r│"); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // Report is what the deck read of one aoe session, for the agent it shows:
@@ -203,8 +287,8 @@ func idle(e *sessions.Entry) bool {
 // waiting shows the question on screen, once: it keeps its prompt while it
 // is the same, and isn't shown again while an answer to it settles.
 func (r Report) waiting(e *sessions.Entry) bool {
-	lines, first := dialog(r.Screen)
-	asked := fingerprint(lines, first)
+	d := readDialog(r.Screen)
+	asked := d.fingerprint()
 	if !e.AoeHeld.IsZero() && r.Now.Sub(e.AoeHeld) <= answerSettles {
 		switch {
 		case asked == "":
@@ -217,15 +301,10 @@ func (r Report) waiting(e *sessions.Entry) bool {
 		}
 	}
 	e.AoeHeld = time.Time{}
-	if e.A.Status == model.Waiting && e.A.Waiting != nil && asked == e.AoeAsked {
-		return false
+	if e.A.Status == model.Waiting && e.A.Waiting != nil && (r.Screen == "" || asked == e.AoeAsked) {
+		return false // the same question, or a failed read, which says nothing of it
 	}
-	tool := r.Tool
-	if asked == "" {
-		tool = "" // it would bring options nobody saw on screen
-	}
-	// With a rule on top, claude reads the detail up to it.
-	p := claude.ScreenPrompt(e, tool, "────────\n"+strings.Join(lines, "\n"), "aoe")
+	p := d.prompt(e, r.Tool)
 	e.Apply(agent.Asked)
 	e.A.Waiting, e.AoeAsked = p, asked
 	return true
