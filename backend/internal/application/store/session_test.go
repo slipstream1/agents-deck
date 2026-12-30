@@ -20,6 +20,7 @@ func TestSessionHandles(t *testing.T) {
 		{"orca", sessions.Orca("term-7", "pane-1").OrcaSession.Handle(), terminal.Handle{App: "orca", ID: "term-7"}},
 		{"herdr", sessions.Herdr("/run/herdr.sock", "w1:p2").HerdrSession.Handle(), terminal.Handle{App: "herdr", ID: "w1:p2", Socket: "/run/herdr.sock"}},
 		{"cmux", sessions.Cmux("surface-3").CmuxSession.Handle(), terminal.Handle{App: "cmux", ID: "surface-3"}},
+		{"aoe", sessions.Aoe("aoe_a_00000000").AoeSession.Handle(), terminal.Handle{App: "aoe", ID: "aoe_a_00000000"}},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, c.got, c.want)

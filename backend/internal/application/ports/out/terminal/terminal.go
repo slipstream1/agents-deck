@@ -1,11 +1,11 @@
 // Package terminal is the port for the terminals agents run in: the deck's
 // own tmux server, and the apps that run agents themselves (Orca, herdr,
-// cmux). It is what the deck asks of them: type a prompt, press keys, read
-// the screen, stop the agent, list what runs there, and for an app, show the
-// agent in it.
+// cmux, aoe). It is what the deck asks of them: type a prompt, press keys,
+// read the screen, stop the agent, list what runs there, and for an app, show
+// the agent in it.
 //
-// The adapters are tmux.Adapter, orca.Adapter, herdr.Adapter and
-// cmux.Adapter; memory.Terminal is one for tests. The suite in
+// The adapters are tmux.Adapter, orca.Adapter, herdr.Adapter, cmux.Adapter
+// and aoe.Adapter; memory.Terminal is one for tests. The suite in
 // terminaltest checks each of them against the same contract.
 package terminal
 
@@ -16,8 +16,8 @@ import (
 
 // Handle names an agent's terminal. It is read from the agent's record.
 type Handle struct {
-	App    string // "" for the deck's own tmux server; "orca", "herdr", "cmux"
-	ID     string // the tmux session, Orca's terminal handle, herdr's pane, cmux's surface
+	App    string // "" for the deck's own tmux server; "orca", "herdr", "cmux", "aoe"
+	ID     string // the tmux session, Orca's terminal handle, herdr's pane, cmux's surface, aoe's tmux session
 	Socket string // herdr: the socket of the herdr session the pane is in
 }
 

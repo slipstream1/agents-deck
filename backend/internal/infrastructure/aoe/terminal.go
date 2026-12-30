@@ -1,0 +1,140 @@
+package aoe
+
+import (
+	"errors"
+	"strconv"
+
+	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/terminal"
+)
+
+var (
+	// ErrNoPane: there is no live pane the deck is sure is this session's.
+	ErrNoPane = errors.New("this aoe session has no live pane")
+	// ErrCopyMode: keys would go to tmux, not to the agent.
+	ErrCopyMode = errors.New("the pane is in tmux copy mode: leave it, then try again")
+	// ErrNoWindow: aoe's sessions run detached.
+	ErrNoWindow = errors.New("this session has no window to show: open it in aoe")
+)
+
+// Adapter is the terminal port's adapter for aoe. A handle's ID is the
+// session's tmux name; every action looks its pane up again. aoe runs its
+// agents: Kill refuses.
+type Adapter struct {
+	Server   []string // tmux flags naming the server; nil: the default one
+	Sessions func() ([]Session, error)
+}
+
+var _ terminal.App = Adapter{}
+
+// pressable are the keys tmux names as the port does.
+var pressable = map[terminal.Key]bool{
+	terminal.Enter: true, terminal.Escape: true, terminal.Tab: true,
+	terminal.Up: true, terminal.Down: true,
+}
+
+func (t Adapter) pane(h terminal.Handle) (string, bool, error) {
+	if err := h.For("aoe"); err != nil {
+		return "", false, err
+	}
+	return firstPane(t.Server, h.ID)
+}
+
+// typeable is the pane to type into.
+func (t Adapter) typeable(h terminal.Handle) (string, error) {
+	id, inMode, err := t.pane(h)
+	if err == nil && inMode {
+		err = ErrCopyMode
+	}
+	return id, err
+}
+
+// Paste types text as one paste, as tmux.Paste does.
+func (t Adapter) Paste(h terminal.Handle, text string) error {
+	id, err := t.typeable(h)
+	if err != nil {
+		return err
+	}
+	buf := "agentsdeck-" + h.ID
+	if _, err := run(t.Server, "set-buffer", "-b", buf, "--", text); err != nil {
+		return describe(err)
+	}
+	if _, err := run(t.Server, "paste-buffer", "-p", "-r", "-d", "-b", buf, "-t", id); err != nil {
+		_, _ = run(t.Server, "delete-buffer", "-b", buf)
+		return describe(err)
+	}
+	return nil
+}
+
+// Send types text, then presses keys. ClearLine and Backspace aren't pressed
+// here: ErrNoKey, and nothing is sent.
+func (t Adapter) Send(h terminal.Handle, text string, keys ...terminal.Key) error {
+	if err := h.For("aoe"); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if !pressable[k] {
+			return terminal.ErrNoKey
+		}
+		names = append(names, string(k))
+	}
+	id, err := t.typeable(h)
+	if err != nil {
+		return err
+	}
+	if text != "" {
+		if _, err := run(t.Server, "send-keys", "-t", id, "-l", text); err != nil {
+			return describe(err)
+		}
+	}
+	if len(names) > 0 {
+		if _, err := run(t.Server, append([]string{"send-keys", "-t", id}, names...)...); err != nil {
+			return describe(err)
+		}
+	}
+	return nil
+}
+
+// Capture is the pane's text with back lines of history.
+func (t Adapter) Capture(h terminal.Handle, back int) (string, error) {
+	id, _, err := t.pane(h)
+	if err != nil {
+		return "", err
+	}
+	out, err := run(t.Server, "capture-pane", "-p", "-J", "-t", id, "-S", "-"+strconv.Itoa(max(back, 0)))
+	if err != nil {
+		return "", describe(err)
+	}
+	return out, nil
+}
+
+// Kill refuses: aoe runs the agent.
+func (Adapter) Kill(h terminal.Handle) error {
+	if err := h.For("aoe"); err != nil {
+		return err
+	}
+	return terminal.ErrAppRuns
+}
+
+// List names the sessions aoe has a terminal for.
+func (t Adapter) List() ([]terminal.Handle, error) {
+	if t.Sessions == nil {
+		return nil, errors.New("aoe: no list of sessions")
+	}
+	list, err := t.Sessions()
+	var hs []terminal.Handle
+	for _, s := range list {
+		if s.Tmux != "" {
+			hs = append(hs, terminal.Handle{App: "aoe", ID: s.Tmux})
+		}
+	}
+	return hs, err
+}
+
+// Focus refuses: there is no window to bring forward.
+func (Adapter) Focus(h terminal.Handle) error {
+	if err := h.For("aoe"); err != nil {
+		return err
+	}
+	return ErrNoWindow
+}

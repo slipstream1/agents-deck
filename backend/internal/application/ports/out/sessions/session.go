@@ -10,7 +10,7 @@ import (
 )
 
 // Session is an agent's bookkeeping for the harness it runs in, one part per
-// adapter: the deck's tmux session, a terminal in Orca, herdr or cmux, and
+// adapter: the deck's tmux session, a terminal in Orca, herdr, cmux or aoe, and
 // how far the deck has read its transcript. An agent has at most one of the
 // app parts. Only the tmux name is kept between runs (agent.Record); the
 // rest is learned again.
@@ -19,6 +19,7 @@ type Session struct {
 	OrcaSession
 	HerdrSession
 	CmuxSession
+	AoeSession
 	TranscriptTail
 }
 
@@ -45,6 +46,13 @@ type HerdrSession struct {
 type CmuxSession struct {
 	CmuxSurface string  `json:"-"` // its terminal (surface id)
 	CmuxTurn    float64 `json:"-"` // updatedAt of the hook report its prompt was built for
+}
+
+// AoeSession is an agent in aoe.
+type AoeSession struct {
+	AoeTmux  string    `json:"-"` // its tmux session, on the default server
+	AoeAsked string    `json:"-"` // fingerprint of the question last shown
+	AoeHeld  time.Time `json:"-"` // when an answer was sent to it; zero: none is pending
 }
 
 // TranscriptTail is how far the deck has read the agent's transcript,
@@ -135,6 +143,9 @@ func (s CmuxSession) Handle() terminal.Handle {
 	return terminal.Handle{App: "cmux", ID: s.CmuxSurface}
 }
 
+// Handle is where the terminal port finds the agent in aoe.
+func (s AoeSession) Handle() terminal.Handle { return terminal.Handle{App: "aoe", ID: s.AoeTmux} }
+
 // Tmux is the session of an agent in the deck's tmux session name.
 func Tmux(name string) Session { return Session{TmuxSession: TmuxSession{name}} }
 
@@ -151,3 +162,6 @@ func Herdr(socket, pane string) Session {
 
 // Cmux is the session of an agent in cmux's surface.
 func Cmux(surface string) Session { return Session{CmuxSession: CmuxSession{CmuxSurface: surface}} }
+
+// Aoe is the session of an agent in aoe's tmux session tmux.
+func Aoe(tmux string) Session { return Session{AoeSession: AoeSession{AoeTmux: tmux}} }
