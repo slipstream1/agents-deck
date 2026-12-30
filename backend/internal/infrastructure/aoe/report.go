@@ -43,6 +43,8 @@ var (
 	closeRule = regexp.MustCompile(`^[─━]{8,}( \S(.*\S)? [─━]+)?\s*$`)
 	dashRule  = regexp.MustCompile(`^╌{8,}\s*$`) // round a command, a file or a plan
 	tickRow   = regexp.MustCompile(`^[\s│|]*(?:[❯›>]\s*)?\d[.)]\s+\[[^\]]?\](\s|$)`)
+	shellRow  = regexp.MustCompile(`[$%#❯➜>]\s*$`) // a shell's prompt
+	boxRow    = regexp.MustCompile(`^[❯>](\s|\x{A0}|$)`)
 	askTabs   = regexp.MustCompile(`^Ask\s.*\sSubmit$`)
 	// hint is "<key> to <words>": the key may be a chord ("ctrl+x r") or two ("↑/↓").
 	hint = regexp.MustCompile(`^((` + key + `)(/(` + key + `))*|(tab/)?arrow keys) to( [a-z][a-z-]*){1,7}$`)
@@ -347,7 +349,7 @@ var _ sessions.Report = Report{}
 // claude only aoe's own words count.
 func (r Report) Apply(e *sessions.Entry) bool {
 	if r.Session.Tool != "claude" {
-		r.Session.ClaudeID = ""
+		r.Session.ClaudeID, r.Session.Asks = "", false
 		r.Transcript, r.Tail, r.Subagents, r.Turn, r.Tool, r.Screen = "", nil, nil, false, "", nil
 	}
 	s := r.Session
@@ -369,7 +371,7 @@ func (r Report) Apply(e *sessions.Entry) bool {
 	if s.Path != "" && s.Path != e.A.Cwd {
 		e.A.Cwd, e.A.Folder, changed = s.Path, filepath.Base(s.Path), true
 	}
-	switch s.Status {
+	switch s.State() {
 	case "Running", "Starting":
 		// With the main thread between turns, that is its subagents at work.
 		if r.Turn || len(e.A.Subagents) == 0 {
@@ -385,7 +387,11 @@ func (r Report) Apply(e *sessions.Entry) bool {
 			changed = idle(e) || changed
 		}
 	case "Waiting":
-		changed = r.waiting(e) || changed
+		if s.Status != "Waiting" && r.Screen != nil && noQuestion(*r.Screen, e.AoeAsked != "") {
+			changed = r.askedBefore(e) || changed
+		} else {
+			changed = r.waiting(e) || changed
+		}
 	case "Error":
 		questionGone(e)
 		if e.A.Status != model.Error {
@@ -397,6 +403,7 @@ func (r Report) Apply(e *sessions.Entry) bool {
 	}
 	// Subagents keep a stopped session's tile working, and aoe can say Running for
 	// them: with a transcript, its turn has to be going too.
+	// What only the transcript says of a question doesn't count here.
 	running := s.Status == "Running" || s.Status == "Starting"
 	atWork := s.Status == "Waiting" || running && (r.Transcript == "" || r.Turn)
 	if !e.AoeStopped.IsZero() && r.Began.Sub(e.AoeStopped) >= escapeSettles {
@@ -447,6 +454,65 @@ func idle(e *sessions.Entry) bool {
 		e.A.Unseen = !escaped // you stopped it yourself
 	}
 	return true
+}
+
+// noQuestion: the screen shows that nothing is asked, whatever the
+// transcript says. A drawing the deck doesn't know may still be a question,
+// unless the deck knew the one before it (known).
+func noQuestion(s Screen, known bool) bool {
+	if readDialog(s).fingerprint() != "" {
+		return false
+	}
+	lines := slices.DeleteFunc(strings.Split(s.Visible, "\n"), func(l string) bool { return strings.TrimSpace(l) == "" })
+	if len(lines) == 0 {
+		return true
+	}
+	end := lines
+	if closeRule.MatchString(end[len(end)-1]) {
+		end = end[:len(end)-1]
+	}
+	if hints := strings.Join(end[max(len(end)-2, 0):], " "); strings.HasSuffix(strings.Join(strings.Fields(strings.ToLower(hints)), " "), "esc to cancel") {
+		return false // tick boxes, a plan
+	}
+	return known || shellRow.MatchString(lines[len(lines)-1]) || typing(lines)
+}
+
+// typing: the last two rules on screen hold the box you type a prompt in,
+// which Claude Code takes away while it asks.
+func typing(lines []string) bool {
+	last := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !closeRule.MatchString(lines[i]) {
+			continue
+		}
+		if last >= 0 {
+			return i+1 < last && boxRow.MatchString(lines[i+1])
+		}
+		last = i
+	}
+	return false
+}
+
+// askedBefore: the question the transcript shows has left the screen. It was
+// just answered or dismissed and the transcript is behind, or it is an old
+// one that Claude ended with.
+func (r Report) askedBefore(e *sessions.Entry) bool {
+	r.Tool = ""
+	held := e.AoeHeld
+	if e.A.Status == model.Waiting {
+		held = r.Now
+	}
+	settles := !held.IsZero() && r.Now.Sub(held) <= answerSettles
+	switch {
+	case r.Session.Status != "Idle" || e.A.Status == model.Waiting:
+		changed := r.working(e)
+		e.AoeHeld = held
+		return changed
+	case settles:
+		e.AoeAsked = ""
+		return false
+	}
+	return idle(e)
 }
 
 // waiting shows the question on screen, once: it keeps its prompt while it

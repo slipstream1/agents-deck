@@ -129,9 +129,10 @@ have no terminal.
 
 Their status is aoe's: working, waiting for you, idle or error. A Claude session also shows as working
 while its transcript has a turn going, even if aoe says idle, and its tokens, context, cost and account
-come from that transcript. A sandboxed session's transcript is out of the deck's reach, so it has no
-tokens, context or cost. Other tools show their title and status; you can interrupt them, and you answer
-them in aoe.
+come from that transcript. While the transcript shows a question or a plan of Claude's that nobody has
+answered, it shows as waiting for you: aoe calls such a session idle. A sandboxed session's transcript
+is out of the deck's reach, so it has no tokens, context or cost, and such a question doesn't show. Other
+tools show their title and status; you can interrupt them, and you answer them in aoe.
 
 When a Claude session is waiting, the deck reads the dialog off its screen: the question and its options,
 which you answer from the deck. Just before typing the answer it reads the screen again, and types nothing

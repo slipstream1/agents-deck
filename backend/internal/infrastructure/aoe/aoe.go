@@ -38,6 +38,17 @@ var tmuxName = regexp.MustCompile(`^aoe_[\p{L}\p{M}\p{N}_-]+$`)
 type Session struct {
 	ID, Profile, Title, Tool, Path, Status, ClaudeID, Tmux string
 	Sandboxed                                              bool
+	// Asks: Claude's transcript shows a question or a plan nobody has answered
+	// yet. The deck sets it: aoe 1.31.0 calls such a session Idle.
+	Asks bool
+}
+
+// State is what the session does: aoe's status, but Waiting while it asks.
+func (s Session) State() string {
+	if s.Asks && (s.Status == "Idle" || s.Status == "Running" || s.Status == "Starting") {
+		return "Waiting"
+	}
+	return s.Status
 }
 
 // Key names the session across profiles, which can repeat an id.

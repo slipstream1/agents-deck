@@ -137,7 +137,10 @@ func (d *Daemon) aoeSessions() ([]aoe.Session, error) {
 func (d *Daemon) syncAoe(began time.Time, list aoe.List) {
 	want := map[string]aoe.Session{}
 	for _, s := range list.Sessions {
-		want[aoeAgentID(s.Key())] = s
+		id := aoeAgentID(s.Key())
+		cur, _ := d.Store.Get(id)
+		s.Asks = aoeAsks(s, cur)
+		want[id] = s
 	}
 	d.aoeDropHidden(want, list.Incomplete)
 	maps.DeleteFunc(want, func(_ string, s aoe.Session) bool { return s.Status == "Stopped" })
@@ -191,7 +194,7 @@ func (d *Daemon) aoeDropHidden(want map[string]aoe.Session, incomplete bool) {
 	for id, h := range d.aoe.hidden {
 		s, ok := want[id]
 		switch {
-		case ok && s.Status == h.Status:
+		case ok && s.State() == h.State():
 			d.aoe.hidden[id] = s
 			delete(want, id)
 		case ok || gone:
@@ -200,20 +203,43 @@ func (d *Daemon) aoeDropHidden(want map[string]aoe.Session, incomplete bool) {
 	}
 }
 
+// aoeTranscriptOf is the transcript of a Claude session, for its agent as it is
+// now (cur), and whether it is the one cur was read from.
+func aoeTranscriptOf(s aoe.Session, cur sessions.Entry) (path string, same bool) {
+	if s.ClaudeID == "" || cur.SessionID == s.ClaudeID && cur.Transcript != "" {
+		return cur.Transcript, true
+	}
+	if !s.Sandboxed { // its transcript is in the sandbox
+		if path, ok := claude.FindTranscript(projectsDirs(homeAccount()), s.Path, s.ClaudeID); ok {
+			return path, false
+		}
+	}
+	return "", false
+}
+
+// aoeAsks: the session's transcript ends in a question or a plan that has no
+// answer yet, however old.
+func aoeAsks(s aoe.Session, cur sessions.Entry) bool {
+	if s.Tool != "claude" || s.ClaudeID == "" {
+		return false
+	}
+	path, _ := aoeTranscriptOf(s, cur)
+	if path == "" {
+		return false
+	}
+	t, ok := claude.ReadTurn(path)
+	return ok && !t.Over && t.InTool && (t.Tool == "AskUserQuestion" || t.Tool == "ExitPlanMode")
+}
+
 // readAoe reads a session's transcript, and its screen when it waits, for
 // its agent as it is now (cur). It holds no lock: a read can take seconds.
 func (d *Daemon) readAoe(s aoe.Session, cur sessions.Entry) aoe.Report {
 	r := aoe.Report{Session: s}
 	if s.Tool == "claude" {
 		tail := cur.TranscriptTail
-		r.Transcript = cur.Transcript
-		if s.ClaudeID != "" && (cur.SessionID != s.ClaudeID || cur.Transcript == "") {
-			r.Transcript, tail = "", sessions.TranscriptTail{}
-			if !s.Sandboxed { // its transcript is in the sandbox
-				if path, ok := claude.FindTranscript(projectsDirs(homeAccount()), s.Path, s.ClaudeID); ok {
-					r.Transcript = path
-				}
-			}
+		path, same := aoeTranscriptOf(s, cur)
+		if r.Transcript = path; !same {
+			tail = sessions.TranscriptTail{}
 		}
 		if r.Transcript != "" {
 			r.Tail = d.source().Read(r.Transcript, tail)
@@ -221,7 +247,7 @@ func (d *Daemon) readAoe(s aoe.Session, cur sessions.Entry) aoe.Report {
 			// When its process started is not known here.
 			r.Subagents = claude.Subagents(r.Transcript, time.Time{}, time.Now())
 		}
-		if s.Status == "Waiting" {
+		if s.State() == "Waiting" {
 			if screen, err := d.aoeTerm().Read(sessions.AoeSession{AoeTmux: s.Tmux}.Handle(), aoeBack); err == nil {
 				r.Screen = &screen
 			}
