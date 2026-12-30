@@ -21,8 +21,8 @@ import (
 // it counts as asked again.
 const answerSettles = 6 * time.Second
 
-// escapeSettles is how long after Escape a read must begin to say whether
-// the agent stopped.
+// escapeSettles is how long after Escape a read must begin for aoe's word
+// that the agent is at work to count.
 const escapeSettles = 4 * time.Second
 
 const (
@@ -249,7 +249,9 @@ func (r Report) Apply(e *sessions.Entry) bool {
 	default:
 		return changed
 	}
-	if !e.AoeStopped.IsZero() && r.Began.Sub(e.AoeStopped) >= escapeSettles {
+	// Not Idle or Error: subagents can keep a stopped session's tile working.
+	atWork := s.Status == "Running" || s.Status == "Starting" || s.Status == "Waiting"
+	if atWork && !e.AoeStopped.IsZero() && r.Began.Sub(e.AoeStopped) >= escapeSettles {
 		e.AoeStopped = time.Time{}
 	}
 	return claude.FollowSubagents(e) || changed

@@ -54,7 +54,8 @@ type AoeSession struct {
 	AoeAsked string    `json:"-"` // fingerprint of the question last shown
 	AoeHeld  time.Time `json:"-"` // when an answer was sent to it, or Escape; zero: none is pending
 	// AoeStopped is when Escape was last sent, or may have been: no other is
-	// sent while it is set. The deck's interrupt sets it; aoe.Report clears it.
+	// sent while it is set. The deck's interrupt sets it; aoe.Report clears it
+	// once aoe itself says, a little later, that the agent works or asks.
 	AoeStopped time.Time `json:"-"`
 }
 

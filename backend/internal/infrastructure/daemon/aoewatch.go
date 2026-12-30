@@ -226,7 +226,7 @@ func aoeStillAsks(t terminal.Terminal, h terminal.Handle, asked string) error {
 // does something else. The caller holds the agent's lock.
 func (d *Daemon) aoeInterrupt(t terminal.Terminal, h terminal.Handle, e sessions.Entry) error {
 	if !e.AoeStopped.IsZero() {
-		return apperrors.With(apperrors.ErrConflict, "the agent was just interrupted: wait a few seconds to see if it stops")
+		return apperrors.With(apperrors.ErrConflict, "an Esc was already sent: the deck sends another only once aoe, a few seconds later, says the agent is working or asking")
 	}
 	if !agent.EscapeStops(e.A.Status) {
 		return apperrors.With(apperrors.ErrConflict, "the agent isn't working or asking: there is nothing to interrupt")

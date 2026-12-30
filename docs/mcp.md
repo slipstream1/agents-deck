@@ -129,8 +129,8 @@ is what the call says, so the token's scope is what really limits a call.
   deck's own tmux. The text goes in as one paste (bracketed when the program asks for it, as Claude
   Code and Codex do), so newlines stay part of the prompt, then Enter.
 - **Agents in herdr, cmux or Orca**: through that app's own interface, as answers already do.
-- **Not agents in aoe**: a prompt ends with Enter, which the deck never presses there. Their questions
-  can be answered and their turns interrupted.
+- **Not agents in aoe**: a prompt ends with Enter, which the deck never presses there. Any of their
+  turns can be interrupted; only Claude sessions' questions can be answered.
 - **Not sessions you started by hand in another terminal**, or Codex app threads. Nothing can type
   into another app's terminal, so these are read-only: you see them and can answer nothing. The tool
   says so; start agents with `start_agent` to give them tasks.

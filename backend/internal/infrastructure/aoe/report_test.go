@@ -576,8 +576,8 @@ func TestOtherToolsGetStatusOnly(t *testing.T) {
 	}
 }
 
-// Escape may be sent again after a read that began 4 s after the last one
-// and says how the agent is.
+// Escape may be sent again after a read that began 4 s after the last one in
+// which aoe itself says the agent is at work or asking.
 func TestStoppedUntilALaterRead(t *testing.T) {
 	for _, tool := range []string{"claude", "codex"} {
 		for _, c := range []struct {
@@ -586,8 +586,9 @@ func TestStoppedUntilALaterRead(t *testing.T) {
 			still  bool
 		}{
 			{"Running", -time.Second, true}, {"Running", 3999 * time.Millisecond, true}, {"Running", 4 * time.Second, false},
-			{"Waiting", 3 * time.Second, true}, {"Waiting", 5 * time.Second, false}, {"Idle", 3 * time.Second, true},
-			{"Unknown", 5 * time.Second, true},
+			{"Waiting", 3 * time.Second, true}, {"Waiting", 5 * time.Second, false},
+			{"Starting", 3 * time.Second, true}, {"Starting", 5 * time.Second, false},
+			{"Idle", 5 * time.Second, true}, {"Error", 5 * time.Second, true}, {"Unknown", 5 * time.Second, true},
 		} {
 			e := entry(model.Running)
 			e.AoeStopped = t0

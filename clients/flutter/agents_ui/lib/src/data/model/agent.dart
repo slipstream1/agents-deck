@@ -272,7 +272,8 @@ class Agent {
   final String app;
 
   /// An agent running in another app (Orca, herdr): focus opens its terminal
-  /// there, and answer and interrupt work from the deck.
+  /// there, and answer and interrupt work from the deck. In aoe there is no
+  /// focus, and only Claude sessions can be answered.
   bool get inApp => app.isNotEmpty;
 
   /// A Codex app thread (view and open in the app only).

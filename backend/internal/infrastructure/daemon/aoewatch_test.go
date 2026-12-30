@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -646,7 +647,7 @@ func TestAoeInterrupt(t *testing.T) {
 // justInterrupted taps interrupt once more, which must be refused.
 func justInterrupted(t *testing.T, d *Daemon, when string) {
 	t.Helper()
-	if err := d.Interrupt(aoeID); !errors.Is(err, apperrors.ErrConflict) || !strings.Contains(err.Error(), "just interrupted") {
+	if err := d.Interrupt(aoeID); !errors.Is(err, apperrors.ErrConflict) || !strings.Contains(err.Error(), "already sent") {
 		t.Errorf("%s: %v", when, err)
 	}
 }
@@ -672,6 +673,32 @@ func TestAoeTwoInterruptsSendOneEscape(t *testing.T) {
 	d.syncAoe(time.Now().Add(5*time.Second), working) // it works on: this one is meant
 	if err := d.Interrupt(aoeID); err != nil || !reflect.DeepEqual(f.sent, []string{aoeTmux + "  Escape", aoeTmux + "  Escape"}) {
 		t.Errorf("%v, sent %q", err, f.sent)
+	}
+}
+
+// Subagents keep the tile working after Escape stopped the main thread: aoe
+// says Idle, so another Escape would go into a stopped session.
+func TestAoeInterruptWhileSubagentsWork(t *testing.T) {
+	d, f := aoeDeck(t)
+	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
+	if err := d.Interrupt(aoeID); err != nil {
+		t.Fatal(err)
+	}
+	aoeTranscript(t, aoeTurnOver+fmt.Sprintf(`{"type":"user","timestamp":%q,"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1111111111111111","description":"look"}}`+"\n",
+		time.Now().UTC().Format(time.RFC3339Nano)))
+	for _, later := range []time.Duration{5 * time.Second, 3 * time.Minute} {
+		d.syncAoe(time.Now().Add(later), aoeList(aoeSession("Idle")))
+		if e := aoeAgent(t, d); e.A.Status != model.Running || !e.Background {
+			t.Fatalf("subagents at work: %s, background %v", e.A.Status, e.Background)
+		}
+		justInterrupted(t, d, "aoe says Idle "+later.String()+" later")
+	}
+	if len(f.sent) != 1 {
+		t.Fatalf("sent %q", f.sent)
+	}
+	d.syncAoe(time.Now().Add(4*time.Minute), aoeList(aoeSession("Running"))) // a new turn
+	if err := d.Interrupt(aoeID); err != nil || len(f.sent) != 2 {
+		t.Errorf("a new turn: %v, sent %q", err, f.sent)
 	}
 }
 

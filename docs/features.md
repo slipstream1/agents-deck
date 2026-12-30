@@ -139,7 +139,7 @@ if the dialog has changed. It also refuses when the pane is gone, is in tmux cop
 turned off or types into all its panes (`synchronize-panes`).
 
 **interrupt** presses Esc, and only while the agent is working or waiting. After one Esc the deck refuses
-another until aoe, a few seconds later, still says the agent is working or waiting, because a second Esc
+another until aoe itself, a few seconds later or more, says the agent is working or waiting, because a second Esc
 in a stopped session does something else.
 
 You can't send a prompt to an aoe session from the deck: type it in aoe. A prompt ends with Enter, which

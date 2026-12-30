@@ -440,7 +440,7 @@ agentctl lists them (id, name, last active, folder) and asks for the id. With
 name, the most recently active first: lost and ended agents, then running ones, then sessions.
 
 **Last active** is when an agent last sent or got a message: from the transcript for Claude and
-Codex, from the app for Orca and cmux, and logged by the service for the rest (shells, herdr). It
+Codex, from the app for Orca and cmux, and logged by the service for the rest (shells, herdr, other tools in aoe). It
 survives a crash and a restart, so after one you can still tell which agents you were using.
 
 `agentctl help` lists the rest (accounts, hats, handoff, terminal and mouse settings). Building and
