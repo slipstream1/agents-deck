@@ -101,7 +101,8 @@ func (c Client) Live(ctx context.Context) (List, error) {
 			},
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://aoe/api/sessions?state=live", nil)
+	// aoe refuses a Host it doesn't know, on its socket too.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/sessions?state=live", nil)
 	if err != nil {
 		return List{}, err
 	}

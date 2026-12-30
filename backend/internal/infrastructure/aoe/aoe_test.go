@@ -37,9 +37,25 @@ func listen(t *testing.T, path string) *net.UnixListener {
 	return l
 }
 
+// gated answers as aoe does, which refuses a Host it doesn't know.
+func gated(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+		if host != "localhost" && host != "127.0.0.1" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("forbidden: host or origin not allowed"))
+			return
+		}
+		h(w, r)
+	}
+}
+
 func serveAt(t *testing.T, path string, h http.HandlerFunc) {
 	t.Helper()
-	srv := &http.Server{Handler: h}
+	srv := &http.Server{Handler: gated(h)}
 	go srv.Serve(listen(t, path))
 	t.Cleanup(func() { srv.Close() })
 }

@@ -458,3 +458,42 @@ func TestReadThatCantTellTheScreen(t *testing.T) {
 		}
 	}
 }
+
+// tmux wraps a long line, and the screen can start inside it. Its second half
+// is no line of its own: made of "─" it would pass for a dialog's top.
+func TestReadOfALineTheScreenCuts(t *testing.T) {
+	const width, height = 80, 9
+	cut := "   make first " + strings.Repeat("─", width-14+20)
+	rest := []string{"   make last", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " Esc to cancel"}
+	for name, c := range map[string]struct {
+		before, after int // lines around these
+		live          bool
+	}{
+		"inside the line": {3, 2, false},
+		"above it":        {3, 1, true},
+		"no history":      {0, 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := ownServer(t)
+			lines := append([]string{}, make([]string, c.before)...)
+			lines = append(append(lines, rule, cut), rest...)
+			// The cursor stands on the last row, so it shows height-1 lines.
+			for range c.after {
+				lines = append(lines, "")
+			}
+			script, keys := shell(t, lines...)
+			tm(t, server, append([]string{"new-session", "-d", "-s", tmuxSession, "-x", fmt.Sprint(width), "-y", fmt.Sprint(height)}, script...)...)
+			waitFor(t, func() bool { return exists(keys) })
+			time.Sleep(50 * time.Millisecond) // for tmux to draw it
+			first, _, _ := strings.Cut(tm(t, server, "capture-pane", "-p", "-t", "="+tmuxSession+":"), "\n")
+			t.Logf("the screen starts with %q", first)
+			if inside := strings.HasPrefix(first, "─") && len([]rune(first)) == 20; inside == c.live {
+				t.Fatal("the screen starts elsewhere")
+			}
+			s, err := (Adapter{Server: server}).Read(handle(tmuxSession), 200)
+			if live := err == nil && Fingerprint(s) != ""; live != c.live {
+				t.Errorf("live %v, %v: %+v", live, err, s)
+			}
+		})
+	}
+}

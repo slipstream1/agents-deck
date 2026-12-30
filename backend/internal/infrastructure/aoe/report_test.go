@@ -673,6 +673,8 @@ func TestNumbersInsideAnOption(t *testing.T) {
 		"a list in the first option":      {yes, "      1. No, stop", "      2. No, wait", "   2. No"},
 		"a list of three":                 {yes, allow, "      1. No, stop", "      2. No, wait", "      3. Never", no},
 		"a list with a selected row":      {"   1. Yes", " ❯ 2. Yes, allow", "      ❯ 1. No, stop", "      2. No, wait", no},
+		"a cursor of its own":             {"   1. Yes", "   2. Yes, allow a", " ❯ 1. No, stop", "   2. No, tell", " ❯ 3. No"},
+		"two cursors":                     {yes, " ❯ 2. No"},
 		"one row":                         {yes, allow, "      3. No, stop", no},
 		"one row in the last option":      {yes, "   2. Yes, allow", "      3. No, stop"},
 		"one first row":                   {yes, "   2. Yes, allow", "      1. No, stop"},

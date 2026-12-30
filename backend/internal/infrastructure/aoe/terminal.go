@@ -116,7 +116,9 @@ func (t Adapter) Capture(h terminal.Handle, back int) (string, error) {
 }
 
 // Read is the pane's screen with back lines of history. One tmux command
-// reads both parts, so nothing can scroll from one to the other between.
+// reads both parts, so nothing can scroll from one to the other between. A
+// screen that starts inside a line tmux wrapped comes back empty: the rest of
+// that line would look like one of its own.
 func (t Adapter) Read(h terminal.Handle, back int) (Screen, error) {
 	id, _, err := t.pane(h)
 	if err != nil {
@@ -129,18 +131,22 @@ func (t Adapter) Read(h terminal.Handle, back int) (Screen, error) {
 	args := []string{"display-message", "-p", "-t", id, "#{history_size}"}
 	args = append(append(args, capture...), "-S", "-"+strconv.Itoa(max(back, 1)), "-E", "-1")
 	args = append(args, ";", "display-message", "-p", "-t", id, mark)
+	args = append(append(args, capture...), "-S", "-1", "-E", "0") // the lines on both sides
+	args = append(args, ";", "display-message", "-p", "-t", id, mark)
 	out, err := run(t.Server, append(append(args, capture...), "-S", "0")...)
 	if err != nil {
 		return Screen{}, describe(err)
 	}
 	size, rest, _ := strings.Cut(out, "\n")
-	history, visible, ok := strings.Cut(rest, mark)
-	if _, err := strconv.Atoi(size); err != nil || !ok {
+	parts := strings.Split(rest, mark)
+	if _, err := strconv.Atoi(size); err != nil || len(parts) != 3 {
 		return Screen{}, errors.New("tmux gave no screen")
 	}
-	s := Screen{History: strings.TrimSuffix(history, "\n"), Visible: strings.TrimPrefix(visible, "\n")}
+	s := Screen{History: strings.TrimSuffix(parts[0], "\n"), Visible: strings.TrimPrefix(parts[2], "\n")}
 	if size == "0" {
 		s.History = "" // tmux gave the first line of the screen
+	} else if strings.Count(strings.TrimPrefix(parts[1], "\n"), "\n") < 2 {
+		return Screen{}, nil
 	}
 	return s, nil
 }

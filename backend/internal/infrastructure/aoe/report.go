@@ -146,6 +146,15 @@ func readDialog(s Screen) dialog {
 	if top == 0 {
 		return dialog{} // its start is above the text: nobody can see what they'd approve
 	}
+	selected := 0
+	for _, o := range rows {
+		if o.line >= top && o.selected {
+			selected++
+		}
+	}
+	if selected > 1 {
+		return dialog{} // one of them is text
+	}
 	for _, o := range above {
 		// These could be the options and the others the text of one, unless
 		// the highlight is on the others' first.

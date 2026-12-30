@@ -1056,6 +1056,22 @@ func TestAoeHasNoWindowToOpen(t *testing.T) {
 	}
 }
 
+// aoeGated answers as aoe does, which refuses a Host it doesn't know.
+func aoeGated(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+		if host != "localhost" && host != "127.0.0.1" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("forbidden: host or origin not allowed"))
+			return
+		}
+		h(w, r)
+	}
+}
+
 // aoeServer answers on a socket as aoe does, with one idle session.
 func aoeServer(t *testing.T, title, claudeID *string) aoe.Client {
 	t.Helper()
@@ -1067,7 +1083,7 @@ func aoeServer(t *testing.T, title, claudeID *string) aoe.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := &http.Server{Handler: aoeGated(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"sessions": []any{map[string]any{
 			"id": "0a1b2c3d", "profile": "main", "title": *title, "tool": "claude", "project_path": "/work/api", "status": "Idle",
 			"agent_session_id": *claudeID, "agent_pane": map[string]any{"tmux_session": aoeTmux}}}})
