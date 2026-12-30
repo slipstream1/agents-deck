@@ -1268,14 +1268,14 @@ func loadConfig() fileConfig {
 // closedConfig is what the deck runs on while config.json is broken: the
 // dashboard on 127.0.0.1 and the unix socket only. No device listener (so
 // no boards or phones over the network, and no other machines), and no
-// watchers of other apps (Codex, Orca, herdr, cmux).
+// watchers of other apps (Codex, Orca, herdr, cmux, aoe).
 func closedConfig(err error) fileConfig {
 	off := false
 	cfg := fileConfig{LocalAddr: "127.0.0.1:7340", Broken: err}
 	if a := testLocalAddr(); a != "" && paths.Separate() {
 		cfg.LocalAddr = a // a test deck's own port, never the real deck's
 	}
-	cfg.Codex, cfg.Orca, cfg.Herdr, cfg.Cmux = &off, &off, &off, &off
+	cfg.Codex, cfg.Orca, cfg.Herdr, cfg.Cmux, cfg.Aoe = &off, &off, &off, &off, &off
 	return cfg
 }
 
@@ -1286,7 +1286,7 @@ func (c fileConfig) problem() string {
 		return ""
 	}
 	return fmt.Sprintf("config.json is broken (%v). Until it's fixed the deck starts closed: "+
-		"no network listener for devices, no Codex, Orca, herdr or cmux watchers, every other setting at its default "+
+		"no network listener for devices, no Codex, Orca, herdr, cmux or aoe watchers, every other setting at its default "+
 		"and no changes to settings; agents on a tmux server the file names show as gone. "+
 		"Telegram and boards linked over Bluetooth have their own files and keep running. "+
 		"Fix %s, then restart the service.", c.Broken, paths.Config())

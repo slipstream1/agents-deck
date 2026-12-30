@@ -263,6 +263,32 @@ func TestMCPNeedsToken(t *testing.T) {
 	}
 }
 
+// The deck types no prompts into aoe, and says where to type them.
+func TestMCPAoeTakesNoPrompts(t *testing.T) {
+	s, _, tok := newMCPServer(t)
+	for _, app := range []string{"aoe", "cmux"} {
+		s.Store.Add(&sessions.Entry{External: true, A: model.Agent{ID: "in-" + app, Tool: "claude", App: app, External: true, Status: model.Idle}})
+	}
+	h := s.LocalHandler()
+	_, out := rpc(h, "/mcp", tok["looker"], call("list_agents", nil))
+	text, _ := toolText(t, out)
+	var list struct{ Agents []mcp.AgentRow }
+	if err := json.Unmarshal([]byte(text), &list); err != nil {
+		t.Fatal(err)
+	}
+	accepts := map[string]bool{}
+	for _, r := range list.Agents {
+		accepts[r.ID] = r.AcceptsPrompts
+	}
+	if in, ok := accepts["in-aoe"]; !ok || in || !accepts["in-cmux"] {
+		t.Errorf("acceptsPrompts: %v", accepts)
+	}
+	_, out = rpc(h, "/mcp", tok["looker"], call("get_agent", map[string]any{"agent_id": "in-aoe"}))
+	if text, _ = toolText(t, out); !strings.Contains(text, "type it in aoe") {
+		t.Errorf("get_agent: %s", text)
+	}
+}
+
 func TestMCPTools(t *testing.T) {
 	s, ctl, tok := newMCPServer(t)
 	h := s.LocalHandler()

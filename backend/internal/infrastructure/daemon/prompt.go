@@ -35,8 +35,8 @@ var (
 // Prompt types text into the agent's session and presses Enter, as if you
 // typed it there: agents the deck runs in tmux and agents in an app that
 // runs them (herdr, cmux, Orca). A session started by hand in another
-// terminal can't be typed into. With interrupt, a working agent (or one
-// waiting on a question) gets Esc first.
+// terminal can't be typed into, and one in aoe takes no prompts. With
+// interrupt, a working agent (or one waiting on a question) gets Esc first.
 func (d *Daemon) Prompt(id, text string, interrupt bool) error {
 	if !interrupt {
 		d.Settle(id)
@@ -101,6 +101,9 @@ func (d *Daemon) promptHow(id, text string, interrupt, ahead bool, clear int) er
 	e, ok := d.Store.Get(id)
 	if !ok {
 		return apperrors.ErrAgentNotFound
+	}
+	if e.A.App == "aoe" {
+		return apperrors.ErrPromptInAoe
 	}
 	app, h, inHarness := d.appOf(e)
 	how := prompt.Now

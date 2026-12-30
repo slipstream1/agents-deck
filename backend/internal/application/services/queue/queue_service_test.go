@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -111,6 +112,39 @@ func idle(st *store.Store, id string) {
 func turn(st *store.Store, id string) {
 	st.Update(id, func(e *sessions.Entry) bool { e.SetStatus(model.Running); return true })
 	idle(st, id)
+}
+
+type busyComputer struct{}
+
+func (busyComputer) Holding() (bool, string) { return true, "busy" }
+
+// A prompt for an agent in aoe is never kept: the deck would type it in later.
+func TestPrompt_AoeKeepsNothing(t *testing.T) {
+	mcp := access.Caller{Kind: access.KindToken}.Holding(access.Act, access.Network)
+	for _, status := range []model.Status{model.Idle, model.Running, model.Waiting} {
+		for name, c := range map[string]struct {
+			by   access.Caller
+			keep bool
+			busy Holder
+		}{
+			"a person":                          {by: web},
+			"kept for later":                    {by: web, keep: true},
+			"MCP while the CPU guard holds":     {by: mcp, busy: busyComputer{}},
+			"a person while the CPU is guarded": {by: web, busy: busyComputer{}},
+		} {
+			d := newDeck(t)
+			d.p.Guard = c.busy
+			d.st.Add(&sessions.Entry{External: true, A: model.Agent{ID: "e1", Tool: "claude", App: "aoe", External: true, Status: status}})
+			sent, err := d.s.Prompt(context.Background(),
+				agentprompt.AgentPromptCommand{AgentID: "e1", Text: "hi", Mode: prompt.Queue, Keep: c.keep, Caller: c.by})
+			if !errors.Is(err, apperrors.ErrReadOnly) || !strings.Contains(err.Error(), "type it in aoe") || sent != (Sent{}) {
+				t.Errorf("%s, %s: %+v, %v", status, name, sent, err)
+			}
+			if n := d.q.Count("e1"); n != 0 || len(d.term.got()) != 0 {
+				t.Errorf("%s, %s: %d queued, typed %q", status, name, n, d.term.got())
+			}
+		}
+	}
 }
 
 // Each mode reaches the terminal the way it should, with the lock left to

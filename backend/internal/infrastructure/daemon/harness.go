@@ -5,6 +5,7 @@ import (
 	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/sessions"
 	"log"
 	"os/exec"
+	"time"
 
 	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/terminal"
 	"github.com/brushknight/agents-deck/backend/internal/application/store"
@@ -17,7 +18,7 @@ import (
 	"github.com/brushknight/agents-deck/backend/internal/infrastructure/tmux"
 )
 
-// A harness is an app that runs coding agents itself (Orca, herdr, cmux).
+// A harness is an app that runs coding agents itself (Orca, herdr, cmux, aoe).
 // Its watcher mirrors its agents onto the board with Agent.App set to the
 // app's name; what you do on the deck goes back through the app, by its
 // adapter of the terminal port. Adding one: docs/harnesses.md.
@@ -34,6 +35,8 @@ func (d *Daemon) appOf(e sessions.Entry) (terminal.App, terminal.Handle, bool) {
 	case "cmux":
 		return cmux.Adapter{Client: d.cmuxClient(), Sessions: d.cmuxSessions, Denied: d.cmuxDenied},
 			e.CmuxSession.Handle(), true
+	case "aoe":
+		return d.aoeTerm(), e.AoeSession.Handle(), true
 	}
 	return nil, terminal.Handle{}, false
 }
@@ -104,6 +107,8 @@ func (d *Daemon) hideInApp(e sessions.Entry) {
 		d.herdrHide(e)
 	case "cmux":
 		d.cmuxHide(e)
+	case "aoe":
+		d.aoeHide(e)
 	}
 }
 
@@ -130,10 +135,22 @@ func (d *Daemon) answerInApp(t terminal.App, h terminal.Handle, id, promptID, ke
 	if err != nil {
 		return err
 	}
+	inAoe := e.A.App == "aoe"
+	if inAoe {
+		if err := aoeStillAsks(t, h, e.AoeAsked); err != nil {
+			return err
+		}
+	}
 	if err := t.Send(h, text); err != nil {
 		return err
 	}
 	d.Store.Update(id, func(x *sessions.Entry) bool {
+		if inAoe {
+			if x.A.Waiting == nil || x.A.Waiting.ID != promptID {
+				return false // the watcher has read what came next already
+			}
+			x.AoeHeld = time.Now()
+		}
 		// Until the app reports the next state: a "no" ends the turn, any
 		// other answer (or a step of a question form) goes on with it.
 		if claude.ActiveForm(x) != nil {

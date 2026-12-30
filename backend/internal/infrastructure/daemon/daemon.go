@@ -52,6 +52,8 @@ type Config struct {
 	// Cmux: mirror Claude agents running in cmux onto the board (default on;
 	// cmux's socket access must be Automation).
 	Cmux *bool `json:"cmux"`
+	// Aoe: mirror agents running in aoe onto the board (default on).
+	Aoe *bool `json:"aoe"`
 	// CodexWindowHours: threads updated within this many hours are shown (default 6).
 	CodexWindowHours float64 `json:"codexWindowHours"`
 	// ExitedTTLSeconds: how long exited agents stay visible (0 = 10 min, <0 = forever).
@@ -67,7 +69,7 @@ type Daemon struct {
 	Cfg      Config
 	Agentctl string // absolute path of this binary, used in hook commands
 	// Isolated: a test deck (paths.Separate). It never watches or lists
-	// sessions of other apps (Orca, cmux, herdr, Codex, Claude started
+	// sessions of other apps (Orca, cmux, herdr, aoe, Codex, Claude started
 	// elsewhere), so nothing it does can reach a real one.
 	Isolated bool
 
@@ -97,6 +99,7 @@ type Daemon struct {
 	orca        orcaWatch
 	herdr       herdrWatch
 	cmux        cmuxWatch
+	aoe         aoeWatch
 	front       string          // tmux session of the focused terminal (last tick)
 	panes       map[string]bool // our panes' terminals (last tick)
 	panesAt     time.Time
@@ -742,6 +745,9 @@ func (d *Daemon) interrupt(id string) error {
 		return apperrors.ErrAgentNotFound
 	}
 	if t, h, ok := d.appOf(e); ok {
+		if e.A.App == "aoe" && !agent.EscapeStops(e.A.Status) {
+			return apperrors.With(apperrors.ErrConflict, "the agent isn't working or asking: there is nothing to interrupt")
+		}
 		return t.Send(h, "", terminal.Escape)
 	}
 	if e.External {

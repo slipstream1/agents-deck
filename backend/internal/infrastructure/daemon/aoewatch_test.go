@@ -1,0 +1,617 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/brushknight/agents-deck/backend/internal/application/apperrors"
+	"github.com/brushknight/agents-deck/backend/internal/application/bus"
+	"github.com/brushknight/agents-deck/backend/internal/application/ports/in/commands/agentanswer"
+	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/sessions"
+	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/terminal"
+	agentsvc "github.com/brushknight/agents-deck/backend/internal/application/services/agent"
+	"github.com/brushknight/agents-deck/backend/internal/application/store"
+	"github.com/brushknight/agents-deck/backend/internal/domain/access"
+	"github.com/brushknight/agents-deck/backend/internal/domain/model"
+	"github.com/brushknight/agents-deck/backend/internal/infrastructure/aoe"
+	"github.com/brushknight/agents-deck/backend/internal/infrastructure/tmux"
+)
+
+// fakeAoe is aoe's API and the terminal of its sessions.
+type fakeAoe struct {
+	list    aoe.List
+	listErr error
+
+	mu         sync.Mutex
+	screen     string
+	captureErr error
+	sendErr    error
+	onSend     func() // runs while the keys are on their way
+	captured   []string
+	backs      []int
+	sent       []string // "<tmux session> <text> <keys>"
+}
+
+func (f *fakeAoe) Live(ctx context.Context) (aoe.List, error) {
+	if ctx.Err() != nil {
+		return aoe.List{}, ctx.Err()
+	}
+	return f.list, f.listErr
+}
+
+func (f *fakeAoe) Capture(h terminal.Handle, back int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.captured, f.backs = append(f.captured, h.ID), append(f.backs, back)
+	if f.captureErr != nil {
+		return "", f.captureErr
+	}
+	return f.screen, nil
+}
+
+func (f *fakeAoe) Send(h terminal.Handle, text string, keys ...terminal.Key) error {
+	f.mu.Lock()
+	line := h.ID + " " + text
+	for _, k := range keys {
+		line += " " + string(k)
+	}
+	f.sent = append(f.sent, line)
+	f.mu.Unlock()
+	if f.onSend != nil {
+		f.onSend()
+	}
+	return f.sendErr
+}
+
+func (f *fakeAoe) Paste(h terminal.Handle, text string) error { return f.Send(h, "paste "+text) }
+func (f *fakeAoe) Kill(terminal.Handle) error                 { return terminal.ErrAppRuns }
+func (f *fakeAoe) List() ([]terminal.Handle, error)           { return nil, nil }
+func (f *fakeAoe) Focus(terminal.Handle) error                { return aoe.ErrNoWindow }
+
+const (
+	aoeClaude = "22222222-2222-4222-8222-222222222222"
+	aoeTmux   = "aoe_Fix_login_0a1b2c3d"
+)
+
+func aoeSession(status string) aoe.Session {
+	return aoe.Session{ID: "0a1b2c3d", Profile: "main", Title: "Fix login", Tool: "claude", Path: "/work/api",
+		Status: status, ClaudeID: aoeClaude, Tmux: aoeTmux}
+}
+
+func aoeList(list ...aoe.Session) aoe.List { return aoe.List{Sessions: list} }
+
+var aoeID = aoeAgentID("main/0a1b2c3d")
+
+func aoeDeck(t *testing.T) (*Daemon, *fakeAoe) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("HOME", root) // no transcript or setting of the person's own
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("AGENTSTERM_HOME", filepath.Join(root, "deck"))
+	if err := os.MkdirAll(filepath.Join(root, "deck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d, f := &Daemon{Store: store.New(nil, "test", "0")}, &fakeAoe{screen: questionScreen}
+	d.aoe.client, d.aoe.term = f, f
+	return d, f
+}
+
+func onDeck(d *Daemon) []string {
+	var ids []string
+	for _, e := range d.Store.Entries() {
+		ids = append(ids, e.A.ID)
+	}
+	return ids
+}
+
+func aoeAgent(t *testing.T, d *Daemon) sessions.Entry {
+	t.Helper()
+	e, ok := d.Store.Get(aoeID)
+	if !ok {
+		t.Fatal("the session has no tile")
+	}
+	return e
+}
+
+// asked puts the session on the deck with its question open.
+func asked(t *testing.T, d *Daemon) *model.Prompt {
+	t.Helper()
+	d.syncAoe(aoeList(aoeSession("Waiting")))
+	p := aoeAgent(t, d).A.Waiting
+	if p == nil || len(p.Options) != 4 {
+		t.Fatalf("no question to answer: %+v", p)
+	}
+	return p
+}
+
+func TestAoeAgentID(t *testing.T) {
+	// printf 'aoe:main/0a1b2c3d' | sha256sum
+	if aoeID != "ecf4e1" {
+		t.Errorf("id %s", aoeID)
+	}
+}
+
+func TestAoeAgentsOnTheDeck(t *testing.T) {
+	d, f := aoeDeck(t)
+	d.syncAoe(aoeList(aoeSession("Running")))
+	e := aoeAgent(t, d)
+	if e.A.Status != model.Running || e.A.App != "aoe" || e.A.Tool != "claude" || e.A.Title != "Fix login" || e.A.Folder != "api" ||
+		!e.External || !e.A.External || e.AoeTmux != aoeTmux || e.SessionID != aoeClaude {
+		t.Fatalf("running: %+v", e)
+	}
+	if len(f.captured) != 0 {
+		t.Errorf("read the screen of a session that isn't waiting: %q", f.captured)
+	}
+
+	p := asked(t, d)
+	if p.Title != "do you prefer red or blue?" || p.Options[1].Label != "blue Choose blue" {
+		t.Errorf("question: %+v", p)
+	}
+	if !reflect.DeepEqual(f.captured, []string{aoeTmux}) || f.backs[0] != 200 {
+		t.Errorf("captured %q, back %v", f.captured, f.backs)
+	}
+	if again := asked(t, d); again.ID != p.ID {
+		t.Error("prompt rebuilt for the same question")
+	}
+
+	d.syncAoe(aoeList(aoeSession("Stopped")))
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Errorf("a stopped session has a tile: %q", ids)
+	}
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(aoeList())
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Errorf("tile stayed after its session: %q", ids)
+	}
+}
+
+func TestAoeIncompleteListRemovesNothing(t *testing.T) {
+	d, _ := aoeDeck(t)
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncAoe(aoe.List{Incomplete: true})
+	aoeAgent(t, d)
+	d.syncAoe(aoeList())
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Errorf("tile stayed: %q", ids)
+	}
+}
+
+func TestAoeFailedReads(t *testing.T) {
+	d, f := aoeDeck(t)
+	ctx := context.Background()
+	f.list = aoeList(aoeSession("Idle"))
+	fail := func(n int) {
+		f.listErr = aoe.ErrNotRunning
+		for range n {
+			_ = d.pollAoe(ctx)
+		}
+		f.listErr = nil
+	}
+	_ = d.pollAoe(ctx)
+	fail(2)
+	aoeAgent(t, d)
+	_ = d.pollAoe(ctx) // a good read starts the count over
+	fail(2)
+	aoeAgent(t, d)
+
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	_ = d.pollAoe(ended) // the deck stops: says nothing of aoe
+	aoeAgent(t, d)
+
+	fail(1)
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Errorf("tile stayed after three failed reads: %q", ids)
+	}
+	_ = d.pollAoe(ctx)
+	aoeAgent(t, d)
+}
+
+func TestAoeSwitchedOffOrIsolated(t *testing.T) {
+	off := false
+	for name, set := range map[string]func(*Daemon){
+		"aoe false":   func(d *Daemon) { d.Cfg.Aoe = &off },
+		"a test deck": func(d *Daemon) { d.Isolated = true },
+	} {
+		d, f := aoeDeck(t)
+		f.list = aoeList(aoeSession("Idle"))
+		set(d)
+		done := make(chan struct{})
+		go func() { d.WatchAoe(context.Background()); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: still watching", name)
+		}
+		if ids := onDeck(d); len(ids) != 0 {
+			t.Errorf("%s: %q", name, ids)
+		}
+	}
+}
+
+func TestWatchAoe(t *testing.T) {
+	d, f := aoeDeck(t)
+	f.list = aoeList(aoeSession("Idle"))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { d.WatchAoe(ctx); close(done) }()
+	for deadline := time.Now().Add(2 * time.Second); len(onDeck(d)) == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	aoeAgent(t, d)
+}
+
+func TestAoeHiddenUntilItsStatusChanges(t *testing.T) {
+	d, _ := aoeDeck(t)
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	if err := d.Dismiss(aoeID); err != nil {
+		t.Fatal(err)
+	}
+	d.syncAoe(aoe.List{Incomplete: true})
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Fatalf("hidden agent back: %q", ids)
+	}
+	d.syncAoe(aoeList(aoeSession("Running")))
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	aoeAgent(t, d)
+}
+
+// liveClaude makes Claude Code's own list name the session, with
+// `sessions auto`, so the deck shows it unless aoe does.
+func liveClaude(t *testing.T, d *Daemon) {
+	t.Helper()
+	old := tmux.Socket
+	tmux.Socket = "agentsdeck-test-aoe"
+	t.Cleanup(func() { tmux.Socket = old })
+	if err := os.WriteFile(filepath.Join(os.Getenv("AGENTSTERM_HOME"), "config.json"), []byte(`{"sessions":"auto"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(t.TempDir(), "claude")
+	list := `[{"cwd":"/work/api","kind":"interactive","startedAt":1791446002609,"sessionId":"` + aoeClaude + `","name":"x","pid":4242,"status":"idle"}]`
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho '"+list+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.live.claudeBin = fake
+}
+
+func TestAoeSessionIsShownOnce(t *testing.T) {
+	d, f := aoeDeck(t)
+	liveClaude(t, d)
+	s := aoeSession("Idle")
+	s.ClaudeID = ""
+	d.syncLive()
+	d.syncAoe(aoeList(s)) // aoe doesn't know the Claude session yet
+	if ids := onDeck(d); len(ids) != 2 {
+		t.Fatalf("on the deck: %q", ids)
+	}
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	d.syncLive()
+	if ids := onDeck(d); !reflect.DeepEqual(ids, []string{aoeID}) {
+		t.Errorf("on the deck: %q", ids)
+	}
+
+	// Hidden, it doesn't come back as a session started by hand.
+	if err := d.Dismiss(aoeID); err != nil {
+		t.Fatal(err)
+	}
+	d.syncLive()
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Errorf("hidden, but on the deck: %q", ids)
+	}
+
+	// aoe gone: the deck's own list shows it.
+	f.listErr = aoe.ErrNotRunning
+	for range 3 {
+		_ = d.pollAoe(context.Background())
+	}
+	d.syncLive()
+	if ids := onDeck(d); !reflect.DeepEqual(ids, []string{liveAgentID(aoeClaude)}) {
+		t.Errorf("without aoe, on the deck: %q", ids)
+	}
+}
+
+// aoeTranscript writes the session's transcript and returns its path.
+func aoeTranscript(t *testing.T, lines string) string {
+	t.Helper()
+	path := filepath.Join(os.Getenv("HOME"), ".claude", "projects", "-work-api", aoeClaude+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const (
+	aoeTurn = `{"type":"user","message":{"content":"next"}}
+{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Grep"}],"usage":{"input_tokens":20,"output_tokens":5}}}
+`
+	aoeTurnOver = `{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":20,"output_tokens":5}}}
+`
+)
+
+func TestAoeReadsTheTranscript(t *testing.T) {
+	d, _ := aoeDeck(t)
+	list := aoeList(aoeSession("Idle"))
+	d.syncAoe(list) // nothing written yet
+	path := aoeTranscript(t, aoeTurn)
+	d.syncAoe(list)
+	d.syncAoe(list)
+	e := aoeAgent(t, d)
+	if e.Transcript != path || e.A.Tokens.Input != 20 || e.A.Status != model.Running || e.A.Activity == nil || e.A.Activity.Tool != "Grep" ||
+		e.A.Title != "Fix login" {
+		t.Errorf("%q %+v", e.Transcript, e.A)
+	}
+}
+
+func TestAoeIdleSinceItsTranscriptWasWritten(t *testing.T) {
+	d, _ := aoeDeck(t)
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(aoeTranscript(t, aoeTurnOver), at, at); err != nil {
+		t.Fatal(err)
+	}
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	if e := aoeAgent(t, d); !e.A.StatusSince.Equal(at) {
+		t.Errorf("idle since %v, not %v", e.A.StatusSince, at)
+	}
+}
+
+// A sandboxed session's transcript isn't on this computer, and another
+// tool's isn't Claude's: they show what aoe says of them.
+func TestAoeStatusOnly(t *testing.T) {
+	for name, change := range map[string]func(*aoe.Session){
+		"sandboxed":    func(s *aoe.Session) { s.Sandboxed = true },
+		"another tool": func(s *aoe.Session) { s.Tool = "codex" },
+	} {
+		d, _ := aoeDeck(t)
+		aoeTranscript(t, aoeTurn)
+		s := aoeSession("Idle")
+		change(&s)
+		d.syncAoe(aoeList(s))
+		if e := aoeAgent(t, d); e.Transcript != "" || e.A.Status != model.Idle || e.A.Tool != s.Tool {
+			t.Errorf("%s: %q %s %s", name, e.Transcript, e.A.Status, e.A.Tool)
+		}
+	}
+}
+
+func TestAoeAnswer(t *testing.T) {
+	d, f := aoeDeck(t)
+	p := asked(t, d)
+	if err := d.Answer(aoeID, "old", "1"); !errors.Is(err, apperrors.ErrStalePrompt) {
+		t.Errorf("another prompt: %v", err)
+	}
+	if err := d.Answer(aoeID, p.ID, "9"); !errors.Is(err, apperrors.ErrBadKey) {
+		t.Errorf("no such option: %v", err)
+	}
+	if len(f.sent) != 0 {
+		t.Fatalf("typed %q", f.sent)
+	}
+	f.backs = nil
+	// The highlight moved: still the same question.
+	f.screen = strings.NewReplacer("❯ 1.", "  1.", "  2.", "❯ 2.").Replace(questionScreen)
+	if err := d.Answer(aoeID, p.ID, "2"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(f.sent, []string{aoeTmux + " 2"}) || !reflect.DeepEqual(f.backs, []int{200}) {
+		t.Errorf("sent %q, back %v", f.sent, f.backs)
+	}
+	// aoe and the screen are a moment behind: it isn't asked again.
+	d.syncAoe(aoeList(aoeSession("Waiting")))
+	if e := aoeAgent(t, d); e.A.Status != model.Running || e.A.Waiting != nil || e.AoeHeld.IsZero() {
+		t.Errorf("answered: %+v, held %v", e.A, e.AoeHeld)
+	}
+}
+
+func TestAoeAnswerToAChangedScreen(t *testing.T) {
+	down := errors.New("tmux didn't answer")
+	for name, c := range map[string]struct {
+		screen string
+		err    error
+		want   error
+	}{
+		"another question":   {strings.Replace(questionScreen, "red or blue", "tea or coffee", 1), nil, apperrors.ErrStalePrompt},
+		"another option":     {strings.Replace(questionScreen, "2. Blue", "2. Green", 1), nil, apperrors.ErrStalePrompt},
+		"no question":        {"⏺ Done.\n", nil, apperrors.ErrStalePrompt},
+		"nothing":            {"", nil, apperrors.ErrStalePrompt},
+		"it can't be read":   {questionScreen, down, down},
+		"its pane has gone":  {questionScreen, aoe.ErrNoPane, aoe.ErrNoPane},
+		"its top is cut off": {questionScreen[strings.Index(questionScreen, " ☐ Colour"):], nil, apperrors.ErrStalePrompt},
+	} {
+		d, f := aoeDeck(t)
+		p := asked(t, d)
+		f.screen, f.captureErr = c.screen, c.err
+		if err := d.Answer(aoeID, p.ID, "1"); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if len(f.sent) != 0 {
+			t.Errorf("%s: typed %q", name, f.sent)
+		}
+		if e := aoeAgent(t, d); e.A.Waiting == nil || e.A.Waiting.ID != p.ID || !e.AoeHeld.IsZero() {
+			t.Errorf("%s: counts as answered: %+v", name, e.A)
+		}
+	}
+}
+
+// Without a fingerprint of what was shown there is nothing to compare with,
+// even when the screen has none either.
+func TestAoeAnswerWithoutAFingerprint(t *testing.T) {
+	d, f := aoeDeck(t)
+	p := asked(t, d)
+	d.Store.Update(aoeID, func(e *sessions.Entry) bool { e.AoeAsked = ""; return true })
+	for _, screen := range []string{questionScreen, "⏺ Done.\n"} {
+		f.screen = screen
+		if err := d.Answer(aoeID, p.ID, "1"); !errors.Is(err, apperrors.ErrStalePrompt) || len(f.sent) != 0 {
+			t.Errorf("%v, typed %q", err, f.sent)
+		}
+	}
+}
+
+// Two answers to one prompt that arrive together type once: the bus lets one
+// at a time reach the agent. Run it with -race.
+func TestAoeTwoAnswersTypeOnce(t *testing.T) {
+	d, f := aoeDeck(t)
+	f.onSend = func() { time.Sleep(50 * time.Millisecond) }
+	p := asked(t, d)
+	b := bus.New(d.Locks(), nil, nil)
+	agentsvc.Register(b, agentsvc.NewService(d))
+	by := access.Caller{Kind: access.KindLocal}.Holding(access.Admin, access.Local)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := bus.Send[agentanswer.AgentAnswerCommand, agentsvc.Done](context.Background(), b,
+				agentanswer.AgentAnswerCommand{AgentID: aoeID, PromptID: p.ID, Key: "1", Caller: by})
+			errs <- err
+		}()
+	}
+	first, second := <-errs, <-errs
+	if first != nil || !errors.Is(second, apperrors.ErrStalePrompt) {
+		t.Errorf("%v, %v", first, second)
+	}
+	if !reflect.DeepEqual(f.sent, []string{aoeTmux + " 1"}) {
+		t.Errorf("sent %q", f.sent)
+	}
+}
+
+func TestAoeAnswerTimesOut(t *testing.T) {
+	d, f := aoeDeck(t)
+	p := asked(t, d)
+	f.sendErr = context.DeadlineExceeded
+	if err := d.Answer(aoeID, p.ID, "1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%v", err)
+	}
+	d.syncAoe(aoeList(aoeSession("Waiting")))
+	if e := aoeAgent(t, d); len(f.sent) != 1 || e.A.Waiting == nil || e.A.Waiting.ID != p.ID || !e.AoeHeld.IsZero() {
+		t.Fatalf("sent %q; %+v", f.sent, e.A)
+	}
+	// The key did arrive: a second tap finds the question gone.
+	f.sendErr, f.screen = nil, "⏺ Red it is.\n"
+	if err := d.Answer(aoeID, p.ID, "1"); !errors.Is(err, apperrors.ErrStalePrompt) || len(f.sent) != 1 {
+		t.Errorf("%v, sent %q", err, f.sent)
+	}
+}
+
+// The next question reaches the deck before the answer to the last one is
+// noted: it stays open.
+func TestAoeNextQuestionWhileAnswering(t *testing.T) {
+	d, f := aoeDeck(t)
+	p := asked(t, d)
+	f.onSend = func() {
+		f.screen = strings.Replace(questionScreen, "red or blue", "tea or coffee", 1)
+		d.syncAoe(aoeList(aoeSession("Waiting")))
+	}
+	if err := d.Answer(aoeID, p.ID, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if e := aoeAgent(t, d); e.A.Status != model.Waiting || e.A.Waiting == nil || e.A.Waiting.Title != "do you prefer tea or coffee?" {
+		t.Errorf("%+v", e.A)
+	}
+}
+
+func TestAoeRenamedWithAQuestionOpen(t *testing.T) {
+	d, f := aoeDeck(t)
+	p := asked(t, d)
+	s := aoeSession("Waiting")
+	s.Title, s.Tmux = "Fix logout", "aoe_Fix_logout_0a1b2c3d"
+	d.syncAoe(aoeList(s))
+	e := aoeAgent(t, d)
+	if len(onDeck(d)) != 1 || e.A.Title != "Fix logout" || e.A.Waiting == nil || e.A.Waiting.ID != p.ID {
+		t.Fatalf("renamed: %+v", e.A)
+	}
+	if err := d.Answer(aoeID, p.ID, "1"); err != nil || !reflect.DeepEqual(f.sent, []string{s.Tmux + " 1"}) {
+		t.Errorf("%v, sent %q", err, f.sent)
+	}
+}
+
+func TestAoeQuestionForm(t *testing.T) {
+	const form = "────────────────────\n←  ☒ Color  ☐ Toppings  ✔ Submit  →\n\nWhich toppings?\n\n❯ 1. [ ] Cheese\n  2. [✔] Ham\n  3. [ ] Type something\n     Submit\n  4. Chat about this\n"
+	d, f := aoeDeck(t)
+	f.screen = form
+	d.syncAoe(aoeList(aoeSession("Waiting")))
+	p := aoeAgent(t, d).A.Waiting
+	if p == nil || len(p.Options) != 3 {
+		t.Fatalf("form: %+v", p)
+	}
+	next := p.Options[2].Key
+	f.screen = strings.Replace(form, "[ ] Cheese", "[✔] Cheese", 1)
+	if err := d.Answer(aoeID, p.ID, next); !errors.Is(err, apperrors.ErrStalePrompt) || len(f.sent) != 0 {
+		t.Errorf("next on a changed tab: %v, sent %q", err, f.sent)
+	}
+	f.screen = form
+	if err := d.Answer(aoeID, p.ID, next); err != nil || !reflect.DeepEqual(f.sent, []string{aoeTmux + " \t"}) {
+		t.Errorf("next: %v, sent %q", err, f.sent)
+	}
+}
+
+func TestAoeInterrupt(t *testing.T) {
+	d, f := aoeDeck(t)
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	for _, status := range []model.Status{model.Running, model.Waiting, model.Idle, model.Error, model.Starting, model.Exited} {
+		f.sent = nil
+		d.Store.Update(aoeID, func(e *sessions.Entry) bool { e.SetStatus(status); return true })
+		err := d.Interrupt(aoeID)
+		if status == model.Running || status == model.Waiting {
+			if err != nil || !reflect.DeepEqual(f.sent, []string{aoeTmux + "  Escape"}) {
+				t.Errorf("%s: %v, sent %q", status, err, f.sent)
+			}
+		} else if !errors.Is(err, apperrors.ErrConflict) || len(f.sent) != 0 {
+			t.Errorf("%s: %v, sent %q", status, err, f.sent)
+		}
+	}
+}
+
+// Only aoe's agents are left alone while idle.
+func TestInterruptOfAnIdleAgentInAnotherApp(t *testing.T) {
+	d := &Daemon{Store: store.New(nil, "test", "0")}
+	f := &fakeCmux{}
+	d.cmux.dial = func() cmuxAPI { return f }
+	d.Store.Add(&sessions.Entry{External: true, Session: sessions.Cmux("S1"),
+		A: model.Agent{ID: "m1", Tool: "claude", External: true, App: "cmux", Status: model.Idle}})
+	if err := d.Interrupt("m1"); err != nil || !reflect.DeepEqual(f.keys, []string{"escape"}) {
+		t.Errorf("%v, keys %q", err, f.keys)
+	}
+}
+
+func TestAoeTakesNoPrompt(t *testing.T) {
+	fastPrompts(t)
+	d, f := aoeDeck(t)
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	for _, status := range []model.Status{model.Idle, model.Running, model.Waiting, model.Exited} {
+		d.Store.Update(aoeID, func(e *sessions.Entry) bool { e.SetStatus(status); return true })
+		for how, send := range map[string]func() error{
+			"now":            func() error { return d.Prompt(aoeID, "hi", false) },
+			"interrupt":      func() error { return d.Prompt(aoeID, "hi", true) },
+			"type":           func() error { return d.Type(aoeID, "hi") },
+			"clean":          func() error { return d.PromptClean(aoeID, "hi", 1) },
+			"held":           func() error { return d.PromptHeld(aoeID, "hi", false) },
+			"held interrupt": func() error { return d.PromptHeld(aoeID, "hi", true) },
+			"held type":      func() error { return d.TypeHeld(aoeID, "hi") },
+			"held clean":     func() error { return d.PromptCleanHeld(aoeID, "hi", 1) },
+		} {
+			if err := send(); !errors.Is(err, apperrors.ErrReadOnly) || !strings.Contains(err.Error(), "type it in aoe") {
+				t.Errorf("%s, %s: %v", status, how, err)
+			}
+		}
+	}
+	if len(f.sent) != 0 {
+		t.Errorf("typed %q", f.sent)
+	}
+}
+
+func TestAoeHasNoWindowToOpen(t *testing.T) {
+	d, _ := aoeDeck(t)
+	d.syncAoe(aoeList(aoeSession("Idle")))
+	if err := d.Focus(aoeID); !errors.Is(err, aoe.ErrNoWindow) {
+		t.Errorf("focus: %v", err)
+	}
+}

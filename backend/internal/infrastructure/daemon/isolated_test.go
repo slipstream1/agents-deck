@@ -12,7 +12,7 @@ import (
 func TestIsolatedDeckLeavesOtherAppsAlone(t *testing.T) {
 	d := &Daemon{Isolated: true}
 	for name, watch := range map[string]func(context.Context){
-		"Orca": d.WatchOrca, "herdr": d.WatchHerdr, "cmux": d.WatchCmux, "Codex": d.WatchCodex,
+		"Orca": d.WatchOrca, "herdr": d.WatchHerdr, "cmux": d.WatchCmux, "aoe": d.WatchAoe, "Codex": d.WatchCodex,
 		"Claude sessions started elsewhere": d.WatchLive,
 	} {
 		done := make(chan struct{})

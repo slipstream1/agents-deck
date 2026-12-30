@@ -1,0 +1,236 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log"
+	"maps"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/brushknight/agents-deck/backend/internal/application/apperrors"
+	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/sessions"
+	"github.com/brushknight/agents-deck/backend/internal/application/ports/out/terminal"
+	"github.com/brushknight/agents-deck/backend/internal/domain/model"
+	"github.com/brushknight/agents-deck/backend/internal/infrastructure/aoe"
+	"github.com/brushknight/agents-deck/backend/internal/infrastructure/claude"
+)
+
+const (
+	// aoeMisses: after this many failed reads in a row aoe's agents leave the deck.
+	aoeMisses = 3
+	// aoeBack: lines of history read with a screen, so a long dialog's top is in it.
+	aoeBack = 200
+)
+
+// aoeWatch mirrors aoe's live sessions onto the board: their state from
+// aoe's API, numbers from their transcripts, and answer / interrupt through
+// tmux.
+type aoeWatch struct {
+	client aoeAPI       // nil: aoe.Client; a fake in tests
+	term   terminal.App // nil: aoe.Adapter; a fake in tests
+	misses int          // reads that failed in a row (WatchAoe's goroutine only)
+
+	mu     sync.Mutex
+	last   map[string]aoe.Session // agent id -> its session as aoe last listed it
+	hidden map[string]aoe.Session // agent id -> its session when you hid it
+}
+
+// aoeAPI is what the deck asks of aoe.
+type aoeAPI interface {
+	Live(ctx context.Context) (aoe.List, error)
+}
+
+func aoeAgentID(key string) string {
+	sum := sha256.Sum256([]byte("aoe:" + key))
+	return "e" + hex.EncodeToString(sum[:])[:5]
+}
+
+// WatchAoe reads aoe's sessions every 2 seconds (no-op with "aoe": false in
+// config.json).
+func (d *Daemon) WatchAoe(ctx context.Context) {
+	if d.Isolated { // a test deck: never other apps' sessions
+		return
+	}
+	if d.Cfg.Aoe != nil && !*d.Cfg.Aoe {
+		return
+	}
+	logged := ""
+	for {
+		switch err := d.pollAoe(ctx); {
+		case err == nil:
+			logged = ""
+		case !errors.Is(err, aoe.ErrNotRunning) && err.Error() != logged:
+			log.Printf("aoe: %v", err)
+			logged = err.Error()
+		}
+		if !wait(ctx, 2*time.Second) {
+			return
+		}
+	}
+}
+
+// pollAoe is one read of aoe.
+func (d *Daemon) pollAoe(ctx context.Context) error {
+	list, err := d.aoeClient().Live(ctx)
+	if ctx.Err() != nil {
+		return nil // the deck stops, which says nothing of aoe
+	}
+	if err != nil {
+		if d.aoe.misses++; d.aoe.misses == aoeMisses {
+			d.syncAoe(aoe.List{})
+		}
+		return err
+	}
+	d.aoe.misses = 0
+	d.syncAoe(list)
+	return nil
+}
+
+func (d *Daemon) aoeClient() aoeAPI {
+	if d.aoe.client != nil {
+		return d.aoe.client
+	}
+	return aoe.Client{}
+}
+
+func (d *Daemon) aoeTerm() terminal.App {
+	if d.aoe.term != nil {
+		return d.aoe.term
+	}
+	return aoe.Adapter{Sessions: d.aoeSessions}
+}
+
+func (d *Daemon) aoeSessions() ([]aoe.Session, error) {
+	list, err := d.aoeClient().Live(context.Background())
+	return list.Sessions, err
+}
+
+// syncAoe puts aoe's live sessions on the board, and takes off the ones that
+// are gone.
+func (d *Daemon) syncAoe(list aoe.List) {
+	want := map[string]aoe.Session{}
+	for _, s := range list.Sessions {
+		if s.Status != "Stopped" {
+			want[aoeAgentID(s.Key())] = s
+		}
+	}
+	d.aoeDropHidden(want, list.Incomplete)
+	if !list.Incomplete {
+		for _, e := range d.Store.Entries() {
+			if _, ok := want[e.A.ID]; !ok && e.A.App == "aoe" {
+				d.Store.Remove(e.A.ID)
+			}
+		}
+	}
+	for id, s := range want {
+		cur, ok := d.Store.Get(id)
+		r := d.readAoe(s, cur)
+		if !ok {
+			e := &sessions.Entry{External: true, Session: sessions.Aoe(s.Tmux)}
+			e.A = model.Agent{ID: id, Tool: s.Tool, External: true, App: "aoe", Status: model.Idle,
+				Title: s.Title, Cwd: s.Path, Folder: filepath.Base(s.Path)}
+			var since time.Time
+			if st, err := os.Stat(r.Transcript); err == nil { // idle since its transcript was last written, not since the deck (re)started
+				since = st.ModTime()
+			}
+			d.Store.AddSince(e, since)
+		}
+		d.Store.Update(id, r.Apply)
+	}
+}
+
+// aoeDropHidden notes what aoe listed (want), and takes the hidden agents
+// out of it. One shows again once its status isn't what it was when you hid
+// it.
+func (d *Daemon) aoeDropHidden(want map[string]aoe.Session, incomplete bool) {
+	d.aoe.mu.Lock()
+	defer d.aoe.mu.Unlock()
+	if !incomplete || d.aoe.last == nil {
+		d.aoe.last = map[string]aoe.Session{}
+	}
+	maps.Copy(d.aoe.last, want)
+	for id, h := range d.aoe.hidden {
+		s, ok := want[id]
+		switch {
+		case ok && s.Status == h.Status:
+			d.aoe.hidden[id] = s
+			delete(want, id)
+		case ok || !incomplete:
+			delete(d.aoe.hidden, id)
+		}
+	}
+}
+
+// readAoe reads a session's transcript, and its screen when it waits, for
+// its agent as it is now (cur). It holds no lock: a read can take seconds.
+func (d *Daemon) readAoe(s aoe.Session, cur sessions.Entry) aoe.Report {
+	r := aoe.Report{Session: s}
+	if s.Tool == "claude" {
+		tail := cur.TranscriptTail
+		r.Transcript = cur.Transcript
+		if s.ClaudeID != "" && (cur.SessionID != s.ClaudeID || cur.Transcript == "") {
+			r.Transcript, tail = "", sessions.TranscriptTail{}
+			if !s.Sandboxed { // its transcript is in the sandbox
+				if path, ok := claude.FindTranscript(projectsDirs(homeAccount()), s.Path, s.ClaudeID); ok {
+					r.Transcript = path
+				}
+			}
+		}
+		if r.Transcript != "" {
+			r.Tail = d.source().Read(r.Transcript, tail)
+			r.Turn, r.Tool = claude.TranscriptTurn(r.Transcript, 10*time.Minute)
+			// When its process started is not known here.
+			r.Subagents = claude.Subagents(r.Transcript, time.Time{}, time.Now())
+		}
+		if s.Status == "Waiting" {
+			r.Screen, _ = d.aoeTerm().Capture(sessions.AoeSession{AoeTmux: s.Tmux}.Handle(), aoeBack)
+		}
+	}
+	r.Now = time.Now()
+	return r
+}
+
+// ---- actions --------------------------------------------------------------
+
+// aoeStillAsks is nil while the agent's screen shows the question with the
+// fingerprint asked.
+func aoeStillAsks(t terminal.Terminal, h terminal.Handle, asked string) error {
+	screen, err := t.Capture(h, aoeBack)
+	if err != nil {
+		return err
+	}
+	if now := aoe.Fingerprint(screen); now == "" || now != asked {
+		return apperrors.ErrStalePrompt
+	}
+	return nil
+}
+
+// aoeHide keeps an aoe agent off the board until its status changes.
+func (d *Daemon) aoeHide(e sessions.Entry) {
+	d.aoe.mu.Lock()
+	if d.aoe.hidden == nil {
+		d.aoe.hidden = map[string]aoe.Session{}
+	}
+	d.aoe.hidden[e.A.ID] = d.aoe.last[e.A.ID]
+	d.aoe.mu.Unlock()
+	d.Store.Remove(e.A.ID)
+}
+
+// aoeHidden is the Claude sessions of the hidden agents: syncLive leaves
+// them off the deck too.
+func (d *Daemon) aoeHidden() []string {
+	d.aoe.mu.Lock()
+	defer d.aoe.mu.Unlock()
+	var ids []string
+	for _, s := range d.aoe.hidden {
+		if s.ClaudeID != "" {
+			ids = append(ids, s.ClaudeID)
+		}
+	}
+	return ids
+}

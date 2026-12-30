@@ -395,6 +395,11 @@ func (s *Service) Prompt(ctx context.Context, c agentprompt.AgentPromptCommand) 
 // takes the agent's lock (bounded as the bus bounds it); a prompt that is
 // only kept goes in the queue at once, whatever holds the agent.
 func (s *Service) enqueue(ctx context.Context, p Parts, c agentprompt.AgentPromptCommand) (Sent, error) {
+	if p.Store != nil {
+		if e, _ := p.Store.Get(c.AgentID); e.A.App == "aoe" {
+			return Sent{}, apperrors.ErrPromptInAoe
+		}
+	}
 	if p.Queue == nil {
 		return Sent{}, apperrors.ErrNoQueue
 	}

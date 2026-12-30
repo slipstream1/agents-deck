@@ -156,6 +156,9 @@ func (d *Daemon) syncLive() {
 			ours[e.SessionID] = true // our own agents, and Orca's and herdr's (already on the deck)
 		}
 	}
+	for _, id := range d.aoeHidden() {
+		ours[id] = true
+	}
 	var found []claude.Live
 	for _, l := range d.discover(skip, ours) {
 		if !ours[l.SessionID] {

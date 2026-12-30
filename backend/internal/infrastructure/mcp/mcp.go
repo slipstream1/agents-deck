@@ -458,9 +458,9 @@ func asSent[T any](v T) T {
 	return out
 }
 
-// acceptsPrompts: the deck can type into the agent's session.
+// acceptsPrompts: the deck can type a prompt into the agent's session.
 func acceptsPrompts(a model.Agent) bool {
-	return a.Status != model.Exited && (!a.External || a.App != "")
+	return a.App != "aoe" && a.Status != model.Exited && (!a.External || a.App != "")
 }
 
 // runsIn says where an agent runs, from the orchestrator's side.
@@ -637,6 +637,9 @@ func toolGetAgent(s *Server, who devices.Device, a mcpArgs) (string, error) {
 	}
 	if !f.AcceptsPrompts && ag.Status != model.Exited {
 		f.Note = "read-only: it runs in another terminal or app, so the deck can't type into it; start agents with start_agent to give them tasks"
+		if ag.App == "aoe" {
+			f.Note = "it takes no prompts from the deck: type it in aoe; its questions can be answered and its turn interrupted from here"
+		}
 	}
 	return asJSON(f), nil
 }

@@ -34,6 +34,7 @@ var sentinels = map[string]error{
 	"ErrInvalid": apperrors.ErrInvalid, "ErrRefused": apperrors.ErrRefused,
 	"ErrTypedPartly":    apperrors.ErrTypedPartly,
 	"ErrPromptInFlight": apperrors.ErrPromptInFlight,
+	"ErrPromptInAoe":    apperrors.ErrPromptInAoe,
 	"context.Canceled":  context.Canceled, "context.DeadlineExceeded": context.DeadlineExceeded,
 }
 

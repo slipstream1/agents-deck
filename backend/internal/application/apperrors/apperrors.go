@@ -91,6 +91,10 @@ var (
 	ErrBadKey        = agent.ErrBadKey
 )
 
+// ErrPromptInAoe: a prompt ends with Enter, which would run as a command if
+// the agent has exited to a shell, or accept a permission that just came up.
+var ErrPromptInAoe = With(ErrReadOnly, "the deck sends no prompts to agents in aoe: type it in aoe")
+
 // ErrPromptInFlight: a now prompt while the prompt typed in just before
 // hasn't started its turn yet. It is a kind of ErrAgentBusy (409).
 var ErrPromptInFlight error = inFlight{}

@@ -41,7 +41,7 @@ func configIn(t *testing.T, body string, write bool) string {
 func closed(c fileConfig) bool {
 	off := func(b *bool) bool { return b != nil && !*b }
 	return c.Broken != nil && c.DeviceAddr == "" && c.LocalAddr == "127.0.0.1:7340" && c.TmuxSocket == "" &&
-		off(c.Codex) && off(c.Orca) && off(c.Herdr) && off(c.Cmux)
+		off(c.Codex) && off(c.Orca) && off(c.Herdr) && off(c.Cmux) && off(c.Aoe)
 }
 
 // A missing config.json is the first run: the defaults, network listener on.

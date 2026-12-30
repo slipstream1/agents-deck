@@ -92,7 +92,7 @@ func NewAgentsModule(r *runner, d AgentsDeps) (*AgentsModule, error) {
 	dmn.Deck = dm
 	dmn.Isolated = paths.Separate()
 	if dmn.Isolated {
-		log.Printf("test deck (%s): not watching other apps (Orca, cmux, herdr, Codex, Claude sessions started elsewhere)", paths.Data())
+		log.Printf("test deck (%s): not watching other apps (Orca, cmux, herdr, aoe, Codex, Claude sessions started elsewhere)", paths.Data())
 	}
 	dmn.Adopt() // agents lost with the tmux server: AutoRestores brings them back
 	r.run("agents", dmn.Run)
@@ -112,6 +112,7 @@ func NewAgentsModule(r *runner, d AgentsDeps) (*AgentsModule, error) {
 	r.run("orca", dmn.WatchOrca)
 	r.run("herdr", dmn.WatchHerdr)
 	r.run("cmux", dmn.WatchCmux)
+	r.run("aoe", dmn.WatchAoe)
 	r.run("claude sessions", dmn.WatchLive)
 	m.Store, m.Deck, m.Ctl, m.Local = st, dm, dmn, dmn
 	return m, nil
