@@ -139,10 +139,10 @@ if the dialog has changed. It also refuses when the pane is gone, is in tmux cop
 turned off or types into all its panes (`synchronize-panes`).
 
 **interrupt** presses Esc, and only while the agent is working or waiting. A second Esc in a stopped
-session does something else, so after one the deck refuses another until, a few seconds later or more,
-aoe says the agent is waiting for you, or that it is working while the Claude transcript shows its own
-turn still going (subagents don't count). Where the deck has no transcript (sandboxed sessions and other
-tools), aoe saying working is enough.
+session does something else, so after one the deck refuses another, and says to use aoe if you need it
+now. It takes one again when, a few seconds later or more, aoe says the agent is waiting for you, or that
+it is working while the Claude transcript shows its own turn still going (subagents don't count). Where
+the deck has no transcript (sandboxed sessions and other tools), aoe saying working is enough.
 
 You can't send a prompt to an aoe session from the deck: type it in aoe. A prompt ends with Enter, which
 would run as a command if Claude had exited to a shell, or accept a permission that had just come up.
@@ -156,11 +156,11 @@ would run as a command if Claude had exited to a shell, or accept a permission t
 - **open in aoe** can't bring up a window, because aoe's sessions run detached: it tells you to open the
   session in aoe.
 
-**hide** takes the agent off the deck until its status changes. If aoe's daemon stops, its tiles leave
-after a few seconds, and its Claude sessions can be added like any
-[started elsewhere](#claude-sessions-started-elsewhere). The daemon reads aoe with one call on its Unix
-socket (`GET /api/sessions?state=live`, every 2 seconds) and reads and types through tmux; it never starts
-aoe or changes its settings. `config.json`: `"aoe": false` turns it off.
+**hide** takes the agent off the deck until its status changes, even if aoe restarts in between. If aoe's
+daemon stops, its tiles leave after a few seconds, and its Claude sessions, hidden ones too, can be added
+like any [started elsewhere](#claude-sessions-started-elsewhere). The daemon reads aoe with one call on its
+Unix socket (`GET /api/sessions?state=live`, every 2 seconds) and reads and types through tmux; it never
+starts aoe or changes its settings. `config.json`: `"aoe": false` turns it off.
 
 ## Claude sessions started elsewhere
 

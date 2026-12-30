@@ -413,3 +413,10 @@ func waitFor(t *testing.T, ok func() bool) {
 		}
 	}
 }
+
+// aoe can't type into such a pane either.
+func TestInputOffSaysWhatHelps(t *testing.T) {
+	if got := ErrInputOff.Error(); got != "the pane's input is turned off: turn it on, then try again" {
+		t.Error(got)
+	}
+}

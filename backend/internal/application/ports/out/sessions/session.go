@@ -57,6 +57,9 @@ type AoeSession struct {
 	// sent while it is set. The deck's interrupt sets it; aoe.Report clears it
 	// once a later read shows the agent asking, or working in a turn of its own.
 	AoeStopped time.Time `json:"-"`
+	// AoeEscaped: Escape was sent to the turn under way, so its end isn't
+	// unseen. aoe.Report clears it at that end, or once the agent works on.
+	AoeEscaped bool `json:"-"`
 }
 
 // TranscriptTail is how far the deck has read the agent's transcript,

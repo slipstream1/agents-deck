@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	agentsvc "github.com/brushknight/agents-deck/backend/internal/application/services/agent"
 	"github.com/brushknight/agents-deck/backend/internal/application/store"
 	"github.com/brushknight/agents-deck/backend/internal/domain/access"
+	"github.com/brushknight/agents-deck/backend/internal/domain/agent"
 	"github.com/brushknight/agents-deck/backend/internal/domain/model"
 	"github.com/brushknight/agents-deck/backend/internal/infrastructure/aoe"
 	"github.com/brushknight/agents-deck/backend/internal/infrastructure/tmux"
@@ -271,6 +274,66 @@ func TestAoeHiddenUntilItsStatusChanges(t *testing.T) {
 	aoeAgent(t, d)
 }
 
+func TestAoeHiddenWhileAoeRestarts(t *testing.T) {
+	other := aoeSession("Idle")
+	other.ID, other.ClaudeID = "other", ""
+	for name, c := range map[string]struct {
+		reads []aoe.List // after three failed ones
+		back  bool
+	}{
+		"same status":                 {nil, false},
+		"empty at first":              {[]aoe.List{{}}, false},
+		"incomplete at first":         {[]aoe.List{{Incomplete: true}, aoeList(aoeSession("Idle"))}, false},
+		"another status":              {[]aoe.List{aoeList(aoeSession("Running"))}, true},
+		"stopped meanwhile":           {[]aoe.List{aoeList(aoeSession("Stopped"))}, true},
+		"stopped, list incomplete":    {[]aoe.List{{Sessions: []aoe.Session{aoeSession("Stopped")}, Incomplete: true}}, true},
+		"gone from a complete list":   {[]aoe.List{aoeList(other)}, true},
+		"gone from an incomplete one": {[]aoe.List{{Sessions: []aoe.Session{other}, Incomplete: true}}, false},
+	} {
+		d, f := aoeDeck(t)
+		d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
+		if err := d.Dismiss(aoeID); err != nil {
+			t.Fatal(err)
+		}
+		f.listErr = aoe.ErrNotRunning
+		for range aoeMisses + 1 {
+			_ = d.pollAoe(context.Background())
+		}
+		f.listErr = nil
+		for _, l := range append(c.reads, aoeList(aoeSession("Idle"))) {
+			f.list = l
+			_ = d.pollAoe(context.Background())
+		}
+		if _, back := d.Store.Get(aoeID); back != c.back {
+			t.Errorf("%s: on the deck %v", name, back)
+		}
+		if n := len(d.aoe.hidden); (n == 0) != c.back {
+			t.Errorf("%s: %d kept as hidden", name, n)
+		}
+	}
+}
+
+// One of several hidden sessions ends while the others stay hidden.
+func TestAoeHiddenSessionEnds(t *testing.T) {
+	d, _ := aoeDeck(t)
+	var list aoe.List
+	for i := range 8 {
+		s := aoeSession("Idle")
+		s.ID, s.ClaudeID = fmt.Sprint(i), ""
+		list.Sessions = append(list.Sessions, s)
+	}
+	d.syncAoe(time.Now(), list)
+	for _, id := range onDeck(d) {
+		if err := d.Dismiss(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.syncAoe(time.Now(), aoeList(list.Sessions[0]))
+	if len(d.aoe.hidden) != 1 || len(onDeck(d)) != 0 {
+		t.Errorf("%d kept as hidden, on the deck: %q", len(d.aoe.hidden), onDeck(d))
+	}
+}
+
 // Agents hidden while a pass runs don't come back with it.
 func TestAoeHiddenDuringAPass(t *testing.T) {
 	d, f := aoeDeck(t)
@@ -348,6 +411,14 @@ func TestAoeSessionIsShownOnce(t *testing.T) {
 	d.syncLive()
 	if ids := onDeck(d); !reflect.DeepEqual(ids, []string{liveAgentID(aoeClaude)}) {
 		t.Errorf("without aoe, on the deck: %q", ids)
+	}
+
+	// aoe back: it is still hidden.
+	f.listErr, f.list = nil, aoeList(aoeSession("Idle"))
+	_ = d.pollAoe(context.Background())
+	d.syncLive()
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Errorf("aoe back, on the deck: %q", ids)
 	}
 }
 
@@ -470,6 +541,79 @@ func TestAoeAnswerToAChangedScreen(t *testing.T) {
 		}
 		if e := aoeAgent(t, d); e.A.Waiting == nil || e.A.Waiting.ID != p.ID || !e.AoeHeld.IsZero() {
 			t.Errorf("%s: counts as answered: %+v", name, e.A)
+		}
+	}
+}
+
+// otherQuestion is another question, open where questionScreen was.
+var otherQuestion = strings.Replace(questionScreen, "red or blue", "tea or coffee", 1)
+
+// lateAnswer gives the answer to a prompt of a tile that left the deck, now
+// that its session is back with another question.
+func lateAnswer(t *testing.T, d *Daemon, f *fakeAoe, old string) {
+	t.Helper()
+	p := aoeAgent(t, d).A.Waiting
+	if p == nil || p.Title != "do you prefer tea or coffee?" {
+		t.Fatalf("the other question isn't open: %+v", p)
+	}
+	if err := d.Answer(aoeID, old, "1"); !errors.Is(err, agent.ErrStalePrompt) || len(f.sent) != 0 {
+		t.Errorf("late answer to %s, with %s open: %v, typed %q", old, p.ID, err, f.sent)
+	}
+	if err := d.Answer(aoeID, p.ID, "1"); err != nil || len(f.sent) != 1 {
+		t.Errorf("answer to %s: %v, typed %q", p.ID, err, f.sent)
+	}
+}
+
+func TestAoeLateAnswerAfterFailedReads(t *testing.T) {
+	d, f := aoeDeck(t)
+	old := asked(t, d).ID
+	f.listErr = aoe.ErrNotRunning
+	for range aoeMisses {
+		_ = d.pollAoe(context.Background())
+	}
+	if ids := onDeck(d); len(ids) != 0 {
+		t.Fatalf("on the deck: %q", ids)
+	}
+	time.Sleep(5 * time.Millisecond) // reads are 2 s apart
+	f.listErr, f.list, f.screen = nil, aoeList(aoeSession("Waiting")), otherQuestion
+	_ = d.pollAoe(context.Background())
+	lateAnswer(t, d, f, old)
+}
+
+func TestAoeLateAnswerAfterHiding(t *testing.T) {
+	d, f := aoeDeck(t)
+	old := asked(t, d).ID
+	if err := d.Dismiss(aoeID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
+	f.screen = otherQuestion
+	d.syncAoe(time.Now(), aoeList(aoeSession("Waiting")))
+	lateAnswer(t, d, f, old)
+}
+
+// A prompt's id counts up from the time its tile was made, and fits a board's
+// buffers, which hold a NUL too.
+func TestAoePromptIDFitsTheLink(t *testing.T) {
+	d, _ := aoeDeck(t)
+	before := time.Now().UnixMilli()
+	id := asked(t, d).ID
+	n, err := strconv.ParseInt(strings.TrimPrefix(id, "p"), 10, 64)
+	if err != nil || n <= before || n > time.Now().UnixMilli()+1 {
+		t.Errorf("id %s, made at %d: %v", id, before, err)
+	}
+	options, err := os.ReadFile("../../../../proto/agentsdeck/link/v1/link.options")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"Prompt.id", "Answer.prompt_id"} {
+		m := regexp.MustCompile(regexp.QuoteMeta(field) + `\s+max_size:(\d+)`).FindSubmatch(options)
+		if m == nil {
+			t.Fatalf("no limit for %s", field)
+		}
+		if size, _ := strconv.Atoi(string(m[1])); len(id) >= size {
+			t.Errorf("%s: %s is %d characters, for a buffer of %d", field, id, len(id), size)
 		}
 	}
 }
@@ -647,7 +791,8 @@ func TestAoeInterrupt(t *testing.T) {
 // justInterrupted taps interrupt once more, which must be refused.
 func justInterrupted(t *testing.T, d *Daemon, when string) {
 	t.Helper()
-	if err := d.Interrupt(aoeID); !errors.Is(err, apperrors.ErrConflict) || !strings.Contains(err.Error(), "already sent") {
+	if err := d.Interrupt(aoeID); !errors.Is(err, apperrors.ErrConflict) ||
+		err.Error() != "Esc was already sent and may have stopped the agent: to send another now, use aoe" {
 		t.Errorf("%s: %v", when, err)
 	}
 }
@@ -673,6 +818,77 @@ func TestAoeTwoInterruptsSendOneEscape(t *testing.T) {
 	d.syncAoe(time.Now().Add(5*time.Second), working) // it works on: this one is meant
 	if err := d.Interrupt(aoeID); err != nil || !reflect.DeepEqual(f.sent, []string{aoeTmux + "  Escape", aoeTmux + "  Escape"}) {
 		t.Errorf("%v, sent %q", err, f.sent)
+	}
+}
+
+// A turn you stopped isn't unseen when aoe is slow to say it ended. One that
+// finished later is.
+func TestAoeInterruptedTurnIsntUnseen(t *testing.T) {
+	const s = time.Second
+	type read struct {
+		status string
+		after  time.Duration // it began this long after Escape
+	}
+	for name, c := range map[string]struct {
+		reads  []read
+		unseen bool
+	}{
+		"aoe is behind":           {[]read{{"Running", s}, {"Running", 3 * s}, {"Idle", 5 * s}}, false},
+		"a new turn":              {[]read{{"Running", s}, {"Idle", 3 * s}, {"Running", 60 * s}, {"Idle", 62 * s}}, true},
+		"a new turn soon after":   {[]read{{"Idle", s}, {"Running", 2 * s}, {"Idle", 3 * s}}, true},
+		"Escape didn't stop it":   {[]read{{"Running", s}, {"Running", 5 * s}, {"Idle", 7 * s}}, true},
+		"behind, then a new turn": {[]read{{"Running", s}, {"Idle", 3 * s}, {"Running", 4 * s}, {"Idle", 5 * s}}, true},
+	} {
+		d, _ := aoeDeck(t)
+		d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
+		if err := d.Interrupt(aoeID); err != nil {
+			t.Fatal(err)
+		}
+		sent := time.Now()
+		for _, r := range c.reads {
+			d.syncAoe(sent.Add(r.after), aoeList(aoeSession(r.status)))
+		}
+		if e := aoeAgent(t, d); e.A.Status != model.Idle || e.A.Unseen != c.unseen {
+			t.Errorf("%s: %s, unseen %v", name, e.A.Status, e.A.Unseen)
+		}
+	}
+}
+
+// With a transcript, its turn says what goes on while aoe is wrong.
+func TestAoeInterruptedTurnWithATranscript(t *testing.T) {
+	d, _ := aoeDeck(t)
+	aoeTranscript(t, aoeTurn)
+	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
+	if err := d.Interrupt(aoeID); err != nil {
+		t.Fatal(err)
+	}
+	sent := time.Now()
+	stopped := aoeTurn + `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}` + "\n"
+	aoeTranscript(t, stopped)
+	for i, status := range []string{"Running", "Running", "Running", "Idle"} { // aoe is 8 s behind
+		d.syncAoe(sent.Add(time.Duration(i+1)*2*time.Second), aoeList(aoeSession(status)))
+	}
+	if e := aoeAgent(t, d); e.A.Status != model.Idle || e.A.Unseen {
+		t.Errorf("stopped: %s, unseen %v", e.A.Status, e.A.Unseen)
+	}
+	for i, lines := range []string{stopped + aoeTurn, stopped + aoeTurn + aoeTurnOver} { // aoe says Idle all along
+		aoeTranscript(t, lines)
+		d.syncAoe(sent.Add(time.Duration(i+10)*2*time.Second), aoeList(aoeSession("Idle")))
+	}
+	if e := aoeAgent(t, d); e.A.Status != model.Idle || !e.A.Unseen {
+		t.Errorf("a later turn: %s, unseen %v", e.A.Status, e.A.Unseen)
+	}
+}
+
+// Whether an Escape that timed out stopped the turn isn't known: its end counts.
+func TestAoeTurnEndsAfterAnInterruptThatTimedOut(t *testing.T) {
+	d, f := aoeDeck(t)
+	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
+	f.sendErr = context.DeadlineExceeded
+	_ = d.Interrupt(aoeID)
+	d.syncAoe(time.Now().Add(time.Second), aoeList(aoeSession("Idle")))
+	if e := aoeAgent(t, d); e.A.Status != model.Idle || !e.A.Unseen {
+		t.Errorf("%s, unseen %v", e.A.Status, e.A.Unseen)
 	}
 }
 

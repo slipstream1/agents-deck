@@ -15,7 +15,7 @@ var (
 	// ErrSynchronized: tmux would type into the window's other panes too.
 	ErrSynchronized = errors.New("this window types into all its panes (synchronize-panes): turn that off, or answer it in aoe")
 	// ErrInputOff: tmux would drop the keys and report success.
-	ErrInputOff = errors.New("the pane's input is turned off: turn it on, or answer it in aoe")
+	ErrInputOff = errors.New("the pane's input is turned off: turn it on, then try again")
 	// ErrNoWindow: aoe's sessions run detached.
 	ErrNoWindow = errors.New("this session has no window to show: open it in aoe")
 )

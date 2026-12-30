@@ -37,7 +37,7 @@ type aoeWatch struct {
 	misses int          // reads that failed in a row (WatchAoe's goroutine only)
 
 	mu     sync.Mutex
-	last   map[string]aoe.Session // agent id -> its session as aoe last listed it
+	last   map[string]aoe.Session // agent id -> its session as aoe last listed it (nil: aoe is gone)
 	hidden map[string]aoe.Session // agent id -> its session when you hid it
 }
 
@@ -84,13 +84,26 @@ func (d *Daemon) pollAoe(ctx context.Context) error {
 	}
 	if err != nil {
 		if d.aoe.misses++; d.aoe.misses == aoeMisses {
-			d.syncAoe(began, aoe.List{})
+			d.aoeGone()
 		}
 		return err
 	}
 	d.aoe.misses = 0
 	d.syncAoe(began, list)
 	return nil
+}
+
+// aoeGone takes aoe's agents off the board. What you hid stays hidden for
+// when aoe is back.
+func (d *Daemon) aoeGone() {
+	for _, e := range d.Store.Entries() {
+		if e.A.App == "aoe" {
+			d.Store.Remove(e.A.ID)
+		}
+	}
+	d.aoe.mu.Lock()
+	d.aoe.last = nil
+	d.aoe.mu.Unlock()
 }
 
 func (d *Daemon) aoeClient() aoeAPI {
@@ -117,11 +130,10 @@ func (d *Daemon) aoeSessions() ([]aoe.Session, error) {
 func (d *Daemon) syncAoe(began time.Time, list aoe.List) {
 	want := map[string]aoe.Session{}
 	for _, s := range list.Sessions {
-		if s.Status != "Stopped" {
-			want[aoeAgentID(s.Key())] = s
-		}
+		want[aoeAgentID(s.Key())] = s
 	}
 	d.aoeDropHidden(want, list.Incomplete)
+	maps.DeleteFunc(want, func(_ string, s aoe.Session) bool { return s.Status == "Stopped" })
 	if !list.Incomplete {
 		for _, e := range d.Store.Entries() {
 			if _, ok := want[e.A.ID]; !ok && e.A.App == "aoe" {
@@ -134,7 +146,8 @@ func (d *Daemon) syncAoe(began time.Time, list aoe.List) {
 		r := d.readAoe(s, cur)
 		r.Began = began
 		if !ok {
-			e := &sessions.Entry{External: true, Session: sessions.Aoe(s.Tmux)}
+			// A tile that comes back must not give an id its last one gave: a late answer could name it.
+			e := &sessions.Entry{External: true, Session: sessions.Aoe(s.Tmux), PromptN: int(time.Now().UnixMilli())}
 			e.A = model.Agent{ID: id, Tool: s.Tool, External: true, App: "aoe", Status: model.Idle,
 				Title: s.Title, Cwd: s.Path, Folder: filepath.Base(s.Path)}
 			var since time.Time
@@ -158,7 +171,8 @@ func (d *Daemon) aoeAdd(e *sessions.Entry, since time.Time) {
 
 // aoeDropHidden notes what aoe listed (want), and takes the hidden agents
 // out of it. One shows again once its status isn't what it was when you hid
-// it.
+// it, or it was gone from a complete list. An empty list says nothing: aoe
+// may have just started.
 func (d *Daemon) aoeDropHidden(want map[string]aoe.Session, incomplete bool) {
 	d.aoe.mu.Lock()
 	defer d.aoe.mu.Unlock()
@@ -166,13 +180,14 @@ func (d *Daemon) aoeDropHidden(want map[string]aoe.Session, incomplete bool) {
 		d.aoe.last = map[string]aoe.Session{}
 	}
 	maps.Copy(d.aoe.last, want)
+	gone := !incomplete && len(want) > 0 // a session not listed has ended
 	for id, h := range d.aoe.hidden {
 		s, ok := want[id]
 		switch {
 		case ok && s.Status == h.Status:
 			d.aoe.hidden[id] = s
 			delete(want, id)
-		case ok || !incomplete:
+		case ok || gone:
 			delete(d.aoe.hidden, id)
 		}
 	}
@@ -226,7 +241,7 @@ func aoeStillAsks(t terminal.Terminal, h terminal.Handle, asked string) error {
 // does something else. The caller holds the agent's lock.
 func (d *Daemon) aoeInterrupt(t terminal.Terminal, h terminal.Handle, e sessions.Entry) error {
 	if !e.AoeStopped.IsZero() {
-		return apperrors.With(apperrors.ErrConflict, "an Esc was already sent: another goes only once aoe, a few seconds later, says the agent is asking, or working on more than subagents")
+		return apperrors.With(apperrors.ErrConflict, "Esc was already sent and may have stopped the agent: to send another now, use aoe")
 	}
 	if !agent.EscapeStops(e.A.Status) {
 		return apperrors.With(apperrors.ErrConflict, "the agent isn't working or asking: there is nothing to interrupt")
@@ -238,7 +253,7 @@ func (d *Daemon) aoeInterrupt(t terminal.Terminal, h terminal.Handle, e sessions
 		}
 	}
 	d.Store.Update(e.A.ID, func(x *sessions.Entry) bool {
-		x.AoeStopped = time.Now()
+		x.AoeStopped, x.AoeEscaped = time.Now(), err == nil
 		if err != nil || !agent.EscapeStops(x.A.Status) {
 			return false
 		}
@@ -261,10 +276,13 @@ func (d *Daemon) aoeHide(e sessions.Entry) {
 }
 
 // aoeHidden is the Claude sessions of the hidden agents: syncLive leaves
-// them off the deck too.
+// them off the deck too, while aoe is there.
 func (d *Daemon) aoeHidden() []string {
 	d.aoe.mu.Lock()
 	defer d.aoe.mu.Unlock()
+	if d.aoe.last == nil {
+		return nil
+	}
 	var ids []string
 	for _, s := range d.aoe.hidden {
 		if s.ClaudeID != "" {

@@ -253,8 +253,13 @@ func (r Report) Apply(e *sessions.Entry) bool {
 	// them: with a transcript, its turn has to be going too.
 	running := s.Status == "Running" || s.Status == "Starting"
 	atWork := s.Status == "Waiting" || running && (r.Transcript == "" || r.Turn)
-	if atWork && !e.AoeStopped.IsZero() && r.Began.Sub(e.AoeStopped) >= escapeSettles {
-		e.AoeStopped = time.Time{}
+	if !e.AoeStopped.IsZero() && r.Began.Sub(e.AoeStopped) >= escapeSettles {
+		if atWork {
+			e.AoeStopped = time.Time{}
+		}
+		if atWork || r.Turn { // aoe can say Idle in a turn
+			e.AoeEscaped = false
+		}
 	}
 	return claude.FollowSubagents(e) || changed
 }
@@ -280,6 +285,8 @@ func (r Report) working(e *sessions.Entry) bool {
 
 func idle(e *sessions.Entry) bool {
 	questionGone(e)
+	escaped := e.AoeEscaped
+	e.AoeEscaped = false
 	switch {
 	case e.A.Status == model.Idle:
 		return false
@@ -291,7 +298,7 @@ func idle(e *sessions.Entry) bool {
 	finished := e.A.Status == model.Running || e.A.Status == model.Waiting
 	e.Apply(agent.Done)
 	if finished {
-		e.A.Unseen = true
+		e.A.Unseen = !escaped // you stopped it yourself
 	}
 	return true
 }
