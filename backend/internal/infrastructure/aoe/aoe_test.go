@@ -100,6 +100,8 @@ func TestLiveTmuxNames(t *testing.T) {
 	for name, safe := range map[string]bool{
 		"aoe_api_0a1b2c3d":    true,
 		"aoe_Café_0a1b2c3d":   true,
+		"aoe_हिन्दी_0a1b2c3d": true,
+		"aoe_ไม้_0a1b2c3d":    true,
 		"aoe_my-api_0a1b2c3d": true,
 		"aoe_a:0":             false,
 		"aoe_=a":              false,
@@ -140,12 +142,62 @@ func TestLiveNotRunning(t *testing.T) {
 		"refused":            {Socket: refused},
 		"no answer":          silent,
 	} {
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		if _, err := c.Live(ctx); !errors.Is(err, ErrNotRunning) {
+		if _, err := c.Live(context.Background()); !errors.Is(err, ErrNotRunning) {
 			t.Errorf("%s: %v, want ErrNotRunning", name, err)
 		}
-		cancel()
 	}
+}
+
+func TestLiveCallerDone(t *testing.T) {
+	release := make(chan struct{})
+	silent := serve(t, func(http.ResponseWriter, *http.Request) { <-release })
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	deadline, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+	midBody, cancelMidBody := context.WithCancel(context.Background())
+	defer cancelMidBody()
+	cut := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"sessions":[`))
+		w.(http.Flusher).Flush()
+		time.AfterFunc(100*time.Millisecond, cancelMidBody)
+		<-release
+	})
+	defer close(release)
+
+	for name, tc := range map[string]struct {
+		c    Client
+		ctx  context.Context
+		want error
+	}{
+		"cancelled before":     {silent, cancelled, context.Canceled},
+		"deadline, no answer":  {silent, deadline, context.DeadlineExceeded},
+		"cancelled, half read": {cut, midBody, context.Canceled},
+	} {
+		if _, err := tc.c.Live(tc.ctx); err != tc.want {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
+func TestRealSocketRefused(t *testing.T) {
+	home := tempDir(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if got := realHome(); got == home {
+		t.Fatalf("the real home follows HOME: %q", got)
+	}
+	// A temp folder stands in for the real home, so nothing here can reach the user's aoe.
+	was := realHome
+	realHome = func() string { return home }
+	t.Cleanup(func() { realHome = was })
+	serveAt(t, filepath.Join(home, ".agent-of-empires", "daemon", "api.sock"), answer(`{"sessions":[]}`))
+	defer func() {
+		if recover() == nil {
+			t.Error("a client with no socket named reached the one under the home folder")
+		}
+	}()
+	Client{}.Live(context.Background())
 }
 
 func TestLiveBadAnswer(t *testing.T) {

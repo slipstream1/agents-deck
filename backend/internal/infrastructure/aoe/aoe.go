@@ -11,9 +11,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
+
+	"github.com/brushknight/agents-deck/backend/internal/infrastructure/testguard"
 )
 
 const maxAnswer = 8 << 20
@@ -22,7 +26,7 @@ const maxAnswer = 8 << 20
 var ErrNotRunning = errors.New("aoe isn't running")
 
 // The deck types into the session with this name, so it may hold nothing tmux reads as part of a target.
-var tmuxName = regexp.MustCompile(`^aoe_[\p{L}\p{N}_-]+$`)
+var tmuxName = regexp.MustCompile(`^aoe_[\p{L}\p{M}\p{N}_-]+$`)
 
 // Session is a live aoe session that has a terminal.
 type Session struct {
@@ -58,6 +62,15 @@ func SocketPath() string {
 	return ""
 }
 
+// realHome is the user's home folder as the system has it, whatever HOME says.
+var realHome = func() string {
+	u, err := user.Current()
+	if err != nil {
+		return ""
+	}
+	return u.HomeDir
+}
+
 // Client talks to aoe over its socket.
 type Client struct {
 	Socket string // "" = SocketPath()
@@ -68,6 +81,10 @@ func (c Client) Live(ctx context.Context) (List, error) {
 	socket := c.Socket
 	if socket == "" {
 		socket = SocketPath()
+		// Under a test, a client must be given a socket of the test's own.
+		if strings.HasPrefix(socket, realHome()+string(filepath.Separator)) {
+			testguard.Refuse("the user's own aoe")
+		}
 	}
 	client := http.Client{
 		Timeout: 3 * time.Second,
@@ -84,6 +101,9 @@ func (c Client) Live(ctx context.Context) (List, error) {
 	}
 	res, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return List{}, ctx.Err()
+		}
 		return List{}, ErrNotRunning
 	}
 	defer res.Body.Close()
@@ -91,6 +111,9 @@ func (c Client) Live(ctx context.Context) (List, error) {
 		return List{}, fmt.Errorf("aoe sessions: HTTP %d", res.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
+	if ctx.Err() != nil {
+		return List{}, ctx.Err()
+	}
 	if err != nil {
 		return List{}, fmt.Errorf("aoe sessions: %w", err)
 	}
