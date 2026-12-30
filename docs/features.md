@@ -138,9 +138,11 @@ which you answer from the deck. Just before typing the answer it reads the scree
 if the dialog has changed. It also refuses when the pane is gone, is in tmux copy mode, has its input
 turned off or types into all its panes (`synchronize-panes`).
 
-**interrupt** presses Esc, and only while the agent is working or waiting. After one Esc the deck refuses
-another until aoe itself, a few seconds later or more, says the agent is working or waiting, because a second Esc
-in a stopped session does something else.
+**interrupt** presses Esc, and only while the agent is working or waiting. A second Esc in a stopped
+session does something else, so after one the deck refuses another until, a few seconds later or more,
+aoe says the agent is waiting for you, or that it is working while the Claude transcript shows its own
+turn still going (subagents don't count). Where the deck has no transcript (sandboxed sessions and other
+tools), aoe saying working is enough.
 
 You can't send a prompt to an aoe session from the deck: type it in aoe. A prompt ends with Enter, which
 would run as a command if Claude had exited to a shell, or accept a permission that had just come up.

@@ -676,27 +676,31 @@ func TestAoeTwoInterruptsSendOneEscape(t *testing.T) {
 	}
 }
 
-// Subagents keep the tile working after Escape stopped the main thread: aoe
-// says Idle, so another Escape would go into a stopped session.
+// Subagents keep the tile working after Escape stopped the main thread, so
+// another Escape would go into a stopped session, whatever aoe says.
 func TestAoeInterruptWhileSubagentsWork(t *testing.T) {
 	d, f := aoeDeck(t)
+	aoeTranscript(t, aoeTurn)
 	d.syncAoe(time.Now(), aoeList(aoeSession("Running")))
 	if err := d.Interrupt(aoeID); err != nil {
 		t.Fatal(err)
 	}
-	aoeTranscript(t, aoeTurnOver+fmt.Sprintf(`{"type":"user","timestamp":%q,"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1111111111111111","description":"look"}}`+"\n",
-		time.Now().UTC().Format(time.RFC3339Nano)))
-	for _, later := range []time.Duration{5 * time.Second, 3 * time.Minute} {
-		d.syncAoe(time.Now().Add(later), aoeList(aoeSession("Idle")))
+	stopped := aoeTurn + `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}` + "\n" +
+		fmt.Sprintf(`{"type":"user","isMeta":true,"timestamp":%q,"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1111111111111111","description":"look"}}`+"\n",
+			time.Now().UTC().Format(time.RFC3339Nano))
+	aoeTranscript(t, stopped)
+	for i, status := range []string{"Idle", "Running", "Idle", "Running"} {
+		d.syncAoe(time.Now().Add(time.Duration(i+1)*5*time.Second), aoeList(aoeSession(status)))
 		if e := aoeAgent(t, d); e.A.Status != model.Running || !e.Background {
-			t.Fatalf("subagents at work: %s, background %v", e.A.Status, e.Background)
+			t.Fatalf("aoe says %s, subagents at work: %s, background %v", status, e.A.Status, e.Background)
 		}
-		justInterrupted(t, d, "aoe says Idle "+later.String()+" later")
+		justInterrupted(t, d, "subagents at work, aoe says "+status)
 	}
 	if len(f.sent) != 1 {
 		t.Fatalf("sent %q", f.sent)
 	}
-	d.syncAoe(time.Now().Add(4*time.Minute), aoeList(aoeSession("Running"))) // a new turn
+	aoeTranscript(t, stopped+aoeTurn) // a new turn
+	d.syncAoe(time.Now().Add(time.Minute), aoeList(aoeSession("Running")))
 	if err := d.Interrupt(aoeID); err != nil || len(f.sent) != 2 {
 		t.Errorf("a new turn: %v, sent %q", err, f.sent)
 	}

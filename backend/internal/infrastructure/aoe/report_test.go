@@ -602,6 +602,29 @@ func TestStoppedUntilALaterRead(t *testing.T) {
 	}
 }
 
+// Subagents can keep aoe on Running after Escape stopped the main thread, so
+// with a transcript the turn in it has to be going too.
+func TestStoppedWithATranscript(t *testing.T) {
+	for _, c := range []struct {
+		tool, status string
+		turn, still  bool
+	}{
+		{"claude", "Running", false, true}, {"claude", "Running", true, false},
+		{"claude", "Starting", false, true}, {"claude", "Starting", true, false},
+		{"claude", "Waiting", false, false}, {"codex", "Running", false, false},
+	} {
+		e := entry(model.Running)
+		e.AoeStopped = t0
+		s := session(c.status)
+		s.Tool = c.tool
+		Report{Session: s, Transcript: e.Transcript, Turn: c.turn, Subagents: []model.Subagent{{ID: "x1", Title: "look"}},
+			Screen: question, Began: after(5 * time.Second), Now: after(10 * time.Second)}.Apply(e)
+		if still := !e.AoeStopped.IsZero(); still != c.still {
+			t.Errorf("%s, %s, turn %v: still stopped %v", c.tool, c.status, c.turn, still)
+		}
+	}
+}
+
 // A read under way when Escape was sent shows a question that is gone. One
 // begun later counts, for another tool once the hold is over: its screen
 // isn't read, so nothing tells its questions apart.

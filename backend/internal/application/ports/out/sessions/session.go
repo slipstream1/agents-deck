@@ -55,7 +55,7 @@ type AoeSession struct {
 	AoeHeld  time.Time `json:"-"` // when an answer was sent to it, or Escape; zero: none is pending
 	// AoeStopped is when Escape was last sent, or may have been: no other is
 	// sent while it is set. The deck's interrupt sets it; aoe.Report clears it
-	// once aoe itself says, a little later, that the agent works or asks.
+	// once a later read shows the agent asking, or working in a turn of its own.
 	AoeStopped time.Time `json:"-"`
 }
 
