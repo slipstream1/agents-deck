@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1045,5 +1048,70 @@ func TestAoeHasNoWindowToOpen(t *testing.T) {
 	d.syncAoe(time.Now(), aoeList(aoeSession("Idle")))
 	if err := d.Focus(aoeID); !errors.Is(err, aoe.ErrNoWindow) {
 		t.Errorf("focus: %v", err)
+	}
+}
+
+// aoeServer answers on a socket as aoe does, with one idle session.
+func aoeServer(t *testing.T, title, claudeID *string) aoe.Client {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "aoe") // a socket's path must be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"sessions": []any{map[string]any{
+			"id": "0a1b2c3d", "profile": "main", "title": *title, "tool": "claude", "project_path": "/work/api", "status": "Idle",
+			"agent_session_id": *claudeID, "agent_pane": map[string]any{"tmux_session": aoeTmux}}}})
+	})}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { srv.Close(); os.Remove(dir) })
+	return aoe.Client{Socket: filepath.Join(dir, "s")}
+}
+
+func TestAoeSessionIDThatIsNone(t *testing.T) {
+	d, _ := aoeDeck(t)
+	aoeTranscript(t, aoeTurn) // "*" would find it
+	title, id := "Fix login", "*"
+	d.aoe.client = aoeServer(t, &title, &id)
+	if err := d.pollAoe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e := aoeAgent(t, d); e.Transcript != "" || e.SessionID != "" || e.A.Status != model.Idle {
+		t.Errorf("session %q, transcript %q, %s", e.SessionID, e.Transcript, e.A.Status)
+	}
+	if err := d.Dismiss(aoeID); err != nil || len(d.aoeHidden()) != 0 {
+		t.Errorf("%v, hidden sessions %q", err, d.aoeHidden())
+	}
+}
+
+func TestAoeLongTitle(t *testing.T) {
+	d, _ := aoeDeck(t)
+	key := "gh" + "p_" + strings.Repeat("a1B2", 9)
+	title, id := "Deploy with "+key+strings.Repeat(" and more", 20), aoeClaude
+	client := aoeServer(t, &title, &id)
+	d.aoe.client = client
+	read := func() (string, bool) {
+		t.Helper()
+		if err := d.pollAoe(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		list, err := client.Live(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := aoeAgent(t, d)
+		return e.A.Title, aoe.Report{Session: list.Sessions[0], Now: time.Now()}.Apply(&e)
+	}
+	got, changed := read()
+	if strings.Contains(got, key[:8]) || len([]rune(got)) != 80 || changed {
+		t.Errorf("%q, a second read changes it: %v", got, changed)
+	}
+	title = "Fix logout"
+	if got, _ := read(); got != title {
+		t.Errorf("renamed: %q", got)
 	}
 }

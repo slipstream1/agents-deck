@@ -61,7 +61,7 @@ func TestLive(t *testing.T) {
 		asked = r.Method + " " + r.URL.RequestURI()
 		w.Write([]byte(`{"sessions":[
 			{"id":"a1","profile":"default","title":"api","tool":"claude","project_path":"/work/api","status":"Idle",
-			 "agent_session_id":"0b6c4f7e","is_sandboxed":true,"later":{"field":1},
+			 "agent_session_id":"0b6c4f7e-0000-4000-8000-000000000001","is_sandboxed":true,"later":{"field":1},
 			 "agent_pane":{"state":"alive","tmux_session":"aoe_api_0a1b2c3d"}},
 			{"id":"a1","profile":"other","status":"Running","agent_session_id":null,"agent_pane":{"tmux_session":"aoe_Café_0a1b2c3d"}},
 			{"id":"s1","profile":"default","status":"Idle"},
@@ -78,7 +78,7 @@ func TestLive(t *testing.T) {
 	}
 	want := List{Sessions: []Session{
 		{ID: "a1", Profile: "default", Title: "api", Tool: "claude", Path: "/work/api", Status: "Idle",
-			ClaudeID: "0b6c4f7e", Tmux: "aoe_api_0a1b2c3d", Sandboxed: true},
+			ClaudeID: "0b6c4f7e-0000-4000-8000-000000000001", Tmux: "aoe_api_0a1b2c3d", Sandboxed: true},
 		{ID: "a1", Profile: "other", Status: "Running", Tmux: "aoe_Café_0a1b2c3d"},
 	}}
 	if !reflect.DeepEqual(got, want) {
@@ -249,4 +249,46 @@ func TestSocketPath(t *testing.T) {
 			t.Errorf("a client with no socket named: %v", err)
 		}
 	}
+}
+
+// A session id becomes part of a file's path.
+func TestLiveClaudeIDs(t *testing.T) {
+	const id = "0b6c4f7e-0000-4000-8000-000000000001"
+	for in, want := range map[string]string{
+		id: id, "": "", "*": "", "../../secret": "", id + "/../x": "", id + `\n`: "", "0b6c4f7e": "",
+	} {
+		got, err := serve(t, answer(`{"sessions":[{"id":"a1","agent_session_id":"`+in+`","agent_pane":{"tmux_session":"aoe_a"}}]}`)).Live(context.Background())
+		if err != nil || len(got.Sessions) != 1 || got.Sessions[0].ClaudeID != want {
+			t.Errorf("%q: %+v, %v", in, got, err)
+		}
+	}
+}
+
+func TestLiveTitles(t *testing.T) {
+	key := "gh" + "p_" + strings.Repeat("a1B2", 9)
+	for in, want := range map[string]string{
+		"fix the login":          "fix the login",
+		strings.Repeat("é", 80):  strings.Repeat("é", 80),
+		strings.Repeat("é", 100): strings.Repeat("é", 79) + "…",
+		"a\u202eb":               "a<U+202E>b",
+	} {
+		if got := title(t, in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{"use " + key, strings.Repeat("x", 60) + " " + key} { // whole, and across the cut
+		if got := title(t, in); strings.Contains(got, key[:8]) {
+			t.Errorf("a key shows: %q", got)
+		}
+	}
+}
+
+// title is the title of a session aoe calls name.
+func title(t *testing.T, name string) string {
+	t.Helper()
+	got, err := serve(t, answer(`{"sessions":[{"id":"a1","title":"`+name+`","agent_pane":{"tmux_session":"aoe_a"}}]}`)).Live(context.Background())
+	if err != nil || len(got.Sessions) != 1 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	return got.Sessions[0].Title
 }

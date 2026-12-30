@@ -138,6 +138,10 @@ which you answer from the deck. Just before typing the answer it reads the scree
 if the dialog has changed. It also refuses when the pane is gone, is in tmux copy mode, has its input
 turned off or types into all its panes (`synchronize-panes`).
 
+**Who can answer.** Every device, MCP token and linked machine with scope `act` or higher can answer the
+permission prompts of your aoe sessions and send Esc to them, so it can let Claude run a command there.
+`"aoe": false` in `config.json` turns aoe off in the deck, and this with it.
+
 **interrupt** presses Esc, and only while the agent is working or waiting. A second Esc in a stopped
 session does something else, so after one the deck refuses another, and says to use aoe if you need it
 now. It takes one again when, a few seconds later or more, aoe says the agent is waiting for you, or that
@@ -149,8 +153,11 @@ would run as a command if Claude had exited to a shell, or accept a permission t
 
 - **Long questions.** A tile says "needs you" with no options, and you answer in aoe, when the question
   and its options are over 2000 characters, when the top of the dialog is more than 200 lines above the
-  screen, or when the screen can't be read. Boards show only the start of a long command, marked "…": read
+  screen, or when the screen can't be read. The same goes for more than nine options, and for a dialog in
+  which other numbered lines could be taken for the options. Boards show only the start of a long command, marked "…": read
   all of it in aoe before you approve it.
+- **Hidden characters.** One that can't be seen or that turns text around is shown as its number, such as
+  `<U+202E>`, in questions, options and titles.
 - **tmux server.** The deck looks for aoe's sessions on tmux's default server only. If aoe uses one of
   its own (`tmux.socket_name`, `AOE_TMUX_SOCKET`), the tiles show but you answer and interrupt in aoe.
 - **open in aoe** can't bring up a window, because aoe's sessions run detached: it tells you to open the

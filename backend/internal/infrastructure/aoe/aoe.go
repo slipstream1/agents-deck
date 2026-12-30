@@ -17,10 +17,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/brushknight/agents-deck/backend/internal/domain/redact"
+	"github.com/brushknight/agents-deck/backend/internal/infrastructure/claude"
 	"github.com/brushknight/agents-deck/backend/internal/infrastructure/testguard"
 )
 
-const maxAnswer = 8 << 20
+const (
+	maxAnswer = 8 << 20
+	maxName   = 80 // characters of a session's title, as Orca's are cut
+)
 
 // ErrNotRunning: aoe has no socket, or nothing answers on it.
 var ErrNotRunning = errors.New("aoe isn't running")
@@ -28,7 +33,8 @@ var ErrNotRunning = errors.New("aoe isn't running")
 // The deck types into the session with this name, so it may hold nothing tmux reads as part of a target.
 var tmuxName = regexp.MustCompile(`^aoe_[\p{L}\p{M}\p{N}_-]+$`)
 
-// Session is a live aoe session that has a terminal.
+// Session is a live aoe session that has a terminal. Its title is fit to show,
+// and ClaudeID, which becomes part of a path, is a session id or "".
 type Session struct {
 	ID, Profile, Title, Tool, Path, Status, ClaudeID, Tmux string
 	Sandboxed                                              bool
@@ -152,7 +158,10 @@ func decode(body []byte) (List, error) {
 		if !tmuxName.MatchString(s.Pane.Tmux) {
 			s.Pane.Tmux = ""
 		}
-		out.Sessions = append(out.Sessions, Session{ID: s.ID, Profile: s.Profile, Title: s.Title, Tool: s.Tool,
+		if !claude.IsSessionID(s.ClaudeID) {
+			s.ClaudeID = ""
+		}
+		out.Sessions = append(out.Sessions, Session{ID: s.ID, Profile: s.Profile, Title: redact.Clip(visible(s.Title), maxName), Tool: s.Tool,
 			Path: s.Path, Status: s.Status, ClaudeID: s.ClaudeID, Tmux: s.Pane.Tmux, Sandboxed: s.Sandboxed})
 	}
 	return out, nil

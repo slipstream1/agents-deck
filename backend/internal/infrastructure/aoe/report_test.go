@@ -644,3 +644,170 @@ func TestQuestionReadBeforeEscape(t *testing.T) {
 		}
 	}
 }
+
+// permit is a permission dialog with these lines as its options.
+func permit(options ...string) string {
+	return rule + "\n Bash command\n   make\n Do you want to proceed?\n" + strings.Join(options, "\n") + "\n Esc to cancel"
+}
+
+// An option's own text can hold what looks like options. A key must never
+// show another row's text, so such a dialog is answered in aoe.
+func TestNumbersInsideAnOption(t *testing.T) {
+	const yes, no = " ❯ 1. Yes", "   3. No"
+	allow := "   2. Yes, allow reading from aaaa"
+	for name, options := range map[string][]string{
+		"a list":                          {yes, allow, "      1. No, stop", "      2. No, tell Claude what to do", "      aaa/ during this session", no},
+		"a list, option 2 selected":       {"   1. Yes", " ❯ 2. Yes, allow reading from aaaa", "      1. No, stop", "      2. No, wait", "      aaa/", no},
+		"a list, option 3 selected":       {"   1. Yes", allow, "      1. No, stop", "      2. No, wait", "      aaa/", " ❯ 3. No"},
+		"a list in the last option":       {yes, "   2. Yes, allow", "      1. No, stop", "      2. No, wait"},
+		"a list in the first option":      {yes, "      1. No, stop", "      2. No, wait", "   2. No"},
+		"a list of three":                 {yes, allow, "      1. No, stop", "      2. No, wait", "      3. Never", no},
+		"a list with a selected row":      {"   1. Yes", " ❯ 2. Yes, allow", "      ❯ 1. No, stop", "      2. No, wait", no},
+		"one row":                         {yes, allow, "      3. No, stop", no},
+		"one row in the last option":      {yes, "   2. Yes, allow", "      3. No, stop"},
+		"one first row":                   {yes, "   2. Yes, allow", "      1. No, stop"},
+		"the numbers go on":               {yes, allow, "      3. No, stop", "      4. No, wait"},
+		"a number far off":                {yes, allow, "      7. No, stop", no},
+		"further left":                    {yes, allow, " 1. No, stop", " 2. No, wait", no},
+		"further left, last option":       {yes, "   2. Yes, allow", " 1. No, stop", " 2. No, wait"},
+		"further left, the numbers go on": {yes, "   2. Yes, allow", " 3. No, stop"},
+		"same column, repeated":           {yes, allow, "   2. No, stop", no},
+		"same column, a list":             {yes, allow, "   1. No, stop", "   2. No, wait", no},
+		"same column, a list, 3 selected": {"   1. Yes", allow, "   1. No, stop", "   2. No, wait", " ❯ 3. No"},
+		"same column, out of order":       {yes, no, "   2. Yes, allow"},
+		"same column, one left out":       {yes, allow, "   4. No"},
+		"another kind of bracket":         {yes, allow, "      1) No, stop", "      2) No, wait", no},
+		"a list below the options":        {yes, "   2. No", "", "      1. No, stop", "      2. No, wait"},
+	} {
+		screen := permit(options...)
+		if f := Fingerprint(screen); f != "" {
+			t.Errorf("%s: a fingerprint", name)
+		}
+		e := entry(model.Running)
+		poll(e, "Waiting", screen, t0)
+		if p := e.A.Waiting; p == nil || p.Kind != "input" || p.Title != "needs you" || len(p.Options) != 0 {
+			t.Errorf("%s: %+v", name, p)
+		}
+	}
+}
+
+func TestNumbersInsideAFormsOption(t *testing.T) {
+	for name, screen := range map[string]string{
+		"a list":     strings.Replace(toppings, "         Ham\n", "         1. Olives\n         2. Nuts\n", 1),
+		"one row":    strings.Replace(toppings, "         Ham\n", "         3. Olives\n", 1),
+		"on Submit":  strings.NewReplacer("❯ 1.", "  1.", "     Submit", "   ❯ Submit", "         Ham\n", "         1. Olives\n         2. Nuts\n").Replace(toppings),
+		"a question": strings.Replace(question, "     A natural, calming color\n", "     1. Red\n     2. Blue\n", 1),
+	} {
+		if Fingerprint(screen) != "" {
+			t.Errorf("%s: a fingerprint", name)
+		}
+	}
+}
+
+// An option named as the row to type in is left out of a form, and "next"
+// would then have the key of another option.
+func TestNextWithTheKeyOfAnOption(t *testing.T) {
+	e := entry(model.Running)
+	poll(e, "Waiting", strings.Replace(toppings, "[✔] Cheese", "[✔] Type something nice", 1), t0)
+	if p := e.A.Waiting; p.Kind != "input" || len(p.Options) != 0 || claude.ActiveForm(e) != nil {
+		t.Errorf("%+v", p)
+	}
+}
+
+// Which key a row past the ninth takes isn't known: "10" may press 1.
+func TestMoreThanNineOptions(t *testing.T) {
+	list := func(n int, format string) string {
+		options := []string{" ❯ " + fmt.Sprintf(format, "1.") + " Item"}
+		for i := 2; i <= n; i++ {
+			options = append(options, "   "+fmt.Sprintf(format, fmt.Sprint(i, "."))+" Item")
+		}
+		return permit(options...)
+	}
+	for _, format := range []string{"%s", "%-3s", "%3s"} {
+		if Fingerprint(list(9, format)) == "" {
+			t.Errorf("%q: nine options have no fingerprint", format)
+		}
+		for _, n := range []int{10, 12} {
+			if Fingerprint(list(n, format)) != "" {
+				t.Errorf("%q: %d options have a fingerprint", format, n)
+			}
+		}
+	}
+}
+
+// A list in the command or the question, above the options, is only told from
+// them while the first option is the selected row.
+func TestListAboveTheOptions(t *testing.T) {
+	listed := strings.Replace(size, "Which size?\n", "Which size?\n  1. ten inches\n  2. twelve inches\n", 1)
+	for name, c := range map[string]struct {
+		screen string
+		found  bool
+	}{
+		"in a question":                  {listed, true},
+		"in a command":                   {approve("cat <<E", "1. No", "2. Yes", "E"), true},
+		"in a command, deeper":           {approve("cat <<E", "  1. No", "  2. Yes", "E"), false},
+		"in a command, further left":     {strings.Replace(approve("x"), "   x\n", " 1. No\n 2. Yes\n", 1), false},
+		"another option selected":        {strings.NewReplacer("❯ 1.", "  1.", "  2. Large", "❯ 2. Large").Replace(listed), false},
+		"with a selected row of its own": {approve("❯ 1. No", "2. Yes"), false},
+	} {
+		if found := Fingerprint(c.screen) != ""; found != c.found {
+			t.Errorf("%s: a dialog %v", name, found)
+		}
+	}
+}
+
+// What can't be seen, or turns the text around, is shown by its number.
+func TestHiddenCharactersAreMarked(t *testing.T) {
+	for name, c := range map[string]struct{ screen, title, detail, options string }{
+		"in a command": {approve("rm \u202efdp.exe\u200b"), "do you want to proceed?",
+			"Bash command\nrm <U+202E>fdp.exe<U+200B>", "1=yes | 2=no"},
+		"in the question": {strings.Replace(approve("make"), "to proceed", "to\u2066 proceed", 1), "do you want to<u+2066> proceed?",
+			"Bash command\nmake", "1=yes | 2=no"},
+		"in the options": {strings.Replace(approve("make"), "1. Yes\n   2. No", "1. Y\u200des\n   2. No\n      or\u202e not", 1), "do you want to proceed?",
+			"Bash command\nmake", "1=Y<U+200D>es | 2=no or<U+202E> not"},
+		"in a form": {strings.Replace(size, "Which size?", "Which\u200b size?", 1), "which<U+200B> size?",
+			"", "1=Small | 2=Large"},
+	} {
+		e := entry(model.Running)
+		poll(e, "Waiting", c.screen, t0)
+		if p := e.A.Waiting; p.Title != c.title || p.Detail != c.detail || labels(p) != c.options {
+			t.Errorf("%s: %q\n%q\n%s", name, p.Title, p.Detail, labels(p))
+		}
+		if poll(e, "Waiting", c.screen, t0) {
+			t.Errorf("%s: a second read changed it", name)
+		}
+	}
+}
+
+func TestFingerprintTellsHiddenCharactersApart(t *testing.T) {
+	seen := map[string]string{}
+	for _, command := range []string{"make", "ma\u200bke", "ma\u202eke", "mak\u200be", "ma<U+200B>ke"} {
+		f := Fingerprint(approve(command))
+		if other, ok := seen[f]; ok || f == "" {
+			t.Errorf("%q is %q", command, other)
+		}
+		seen[f] = command
+	}
+}
+
+func TestVisible(t *testing.T) {
+	for in, want := range map[string]string{
+		"make build": "make build",
+		"Café naïve 日本語 हिन्दी":                         "Café naïve 日本語 हिन्दी",
+		"👩\u200d💻 ⚠\ufe0f 🏳\ufe0f\u200d🌈 1\ufe0f\u20e3": "👩\u200d💻 ⚠\ufe0f 🏳\ufe0f\u200d🌈 1\ufe0f\u20e3",
+		"👩🏽\u200d💻":          "👩🏽\u200d💻",
+		"می\u200cخواهم":      "می\u200cخواهم",
+		"क्\u200dष":          "क्\u200dष",
+		"a\u200db\u200cc":    "a<U+200D>b<U+200C>c",
+		"\u200d💻":            "<U+200D>💻",
+		"rm\ufe0f":           "rm<U+FE0F>",
+		"a\u00adb\ufeff":     "a<U+00AD>b<U+FEFF>",
+		"a\u3164b\U000e0041": "a<U+3164>b<U+E0041>",
+		"a\u2028b\x1b[31m":   "a<U+2028>b<U+001B>[31m",
+		"a\tb\nc":            "a\tb\nc",
+	} {
+		if got := visible(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

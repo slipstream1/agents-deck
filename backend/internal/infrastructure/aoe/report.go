@@ -52,29 +52,46 @@ type dialog struct {
 	rows  []int
 }
 
-// readDialog finds the dialog with the options claude.ParseOptions finds.
+// row is a line that starts with a number, as an option does.
+type row struct {
+	line, number, column int
+	selected             bool // it has the highlight, or looks so
+}
+
+// readDialog finds the dialog with the options claude.ParseOptions finds, if
+// they can't be anything else: text inside an option or a command can look
+// like options too, and a key must never show another row's text.
 func readDialog(screen string) dialog {
 	all := strings.Split(screen, "\n")
-	var rows, run []int
-	column := 0
+	var rows []row
+	first := -1
 	for i, l := range all {
 		m := optionRow.FindStringSubmatch(l)
 		if m == nil {
 			continue
 		}
-		switch k, _ := strconv.Atoi(m[2]); {
-		case k == 1:
-			run = []int{i}
-		case len(run) > 0 && k == len(run)+1:
-			run = append(run, i)
-			rows, column = run, utf8.RuneCountInString(m[1])
+		n, _ := strconv.Atoi(m[2])
+		if n == 1 {
+			first = len(rows)
 		}
+		rows = append(rows, row{i, n, utf8.RuneCountInString(m[1]), strings.ContainsAny(m[1], "❯›>")})
 	}
-	if len(rows) == 0 {
+	if first < 0 {
 		return dialog{}
 	}
+	above, options := rows[:first], rows[first:]
+	// "10" could press 1.
+	if len(options) < 2 || len(options) > 9 {
+		return dialog{}
+	}
+	column := options[0].column
+	for i, o := range options {
+		if o.number != i+1 || o.column != column {
+			return dialog{}
+		}
+	}
 	// A long last option goes on, indented under its label.
-	end := rows[len(rows)-1] + 1
+	end := options[len(options)-1].line + 1
 	for ; end < len(all); end++ {
 		in := indent.FindString(all[end])
 		if in == all[end] || utf8.RuneCountInString(in) <= column {
@@ -86,16 +103,23 @@ func readDialog(screen string) dialog {
 	if slices.ContainsFunc(all[end:], topRule.MatchString) {
 		return dialog{}
 	}
-	top := rows[0]
+	top := options[0].line
 	for top > 0 && !topRule.MatchString(all[top-1]) {
 		top--
 	}
 	if top == 0 {
 		return dialog{} // its start is above the text: nobody can see what they'd approve
 	}
+	for _, o := range above {
+		// These could be the options and the others the text of one, unless
+		// the highlight is on the others' first.
+		if o.line >= top && (o.column != column || o.selected || !options[0].selected) {
+			return dialog{}
+		}
+	}
 	d := dialog{lines: all[top:end]}
-	for _, i := range rows {
-		d.rows = append(d.rows, i-top)
+	for _, o := range options {
+		d.rows = append(d.rows, o.line-top)
 	}
 	return d
 }
@@ -120,6 +144,11 @@ func (d dialog) prompt(e *sessions.Entry, tool string) *model.Prompt {
 	if len(d.rows) == 0 {
 		return claude.ScreenPrompt(e, "", "", "aoe") // a tool would bring options nobody saw on screen
 	}
+	marked := dialog{rows: d.rows}
+	for _, l := range d.lines {
+		marked.lines = append(marked.lines, visible(l))
+	}
+	d = marked
 	text := shown(d.lines[:d.rows[0]])
 	// claude reads the title off head alone, so nothing in a command or a
 	// question is taken for a rule, a form or an option.
@@ -140,6 +169,7 @@ func (d dialog) prompt(e *sessions.Entry, tool string) *model.Prompt {
 	screen := append(head, d.lines[d.rows[0]:]...)
 	p := claude.ScreenPrompt(e, tool, strings.Join(screen, "\n"), "aoe")
 	p.Detail = detail
+	keys := map[string]bool{}
 	size := utf8.RuneCountInString(p.Title) + utf8.RuneCountInString(detail)
 	for i := range p.Options {
 		o := &p.Options[i]
@@ -149,6 +179,11 @@ func (d dialog) prompt(e *sessions.Entry, tool string) *model.Prompt {
 			o.Label = strings.Join(append([]string{o.Label}, d.under(k-1)...), " ")
 		}
 		size += utf8.RuneCountInString(o.Label)
+		keys[o.Key] = true
+	}
+	if len(keys) < len(p.Options) { // "next" has the key of an option
+		e.Form = nil
+		return &model.Prompt{ID: p.ID, Kind: "input", Title: "needs you", Context: "answer it in aoe"}
 	}
 	if size > maxShown {
 		e.Form = nil
